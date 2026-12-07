@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.2
+- New icon: a shield holding the Transmissionic logo
+
 ## 1.2.1
 - Settings window: shows "helper not running" instead of HTTP 503 (DSM's web server was replacing the message)
 - The helper checks the DSM sign-in itself; no shared key on disk
