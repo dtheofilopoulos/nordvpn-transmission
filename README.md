@@ -4,6 +4,10 @@
 
 <p align="center">A Synology DSM 7 package that sends Transmission's traffic, and only Transmission's, through NordVPN.</p>
 
+<p align="center">
+  <img src="docs/settings.png" width="100%" alt="The settings window in dark and light mode">
+</p>
+
 * **Only torrents use the VPN.** DSM, remote access, backups and everything else keep your normal connection.
 * **NordLynx (WireGuard)** with your NordVPN access token. No NordVPN app, and your password is never stored.
 * **P2P servers only**, in the country you choose or the fastest near you. A server that stops answering is replaced automatically.
