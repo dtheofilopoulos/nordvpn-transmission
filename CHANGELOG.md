@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.3
+- Fix: restarting a Transmission DSM package (the helper couldn't find Synology's package tool)
+- Container image on GitHub Packages for Docker hosts
+
 ## 1.2.2
 - New icon: a shield holding the Transmissionic logo
 

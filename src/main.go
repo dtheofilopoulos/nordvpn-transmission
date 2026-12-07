@@ -51,7 +51,6 @@ var version = "dev"
 const (
 	pkgName   = "NordVPNTransmission"
 	pkgDir    = "/var/packages/" + pkgName
-	rootDir   = "/usr/local/etc/nordvpnd" // root-only state; survives uninstall
 	logPath   = "/var/log/nordvpnd.log"
 	lockPath  = "/run/nordvpnd.pid"
 	ifName    = "nordlynx"
@@ -64,10 +63,12 @@ const (
 )
 
 var (
+	// root-only state (Transmission backup, key); survives uninstall
+	rootDir    = envOr("NORDVPND_ROOTDIR", "/usr/local/etc/nordvpnd")
 	apiBase    = envOr("NORDVPND_API", "https://api.nordvpn.com/v1")
 	varDir     = envOr("NORDVPND_VARDIR", pkgDir+"/var")
-	backupPath = rootDir + "/transmission-backup.json"
-	keyPath    = rootDir + "/nordlynx.key"
+	backupPath = envOr("NORDVPND_ROOTDIR", "/usr/local/etc/nordvpnd") + "/transmission-backup.json"
+	keyPath    = envOr("NORDVPND_ROOTDIR", "/usr/local/etc/nordvpnd") + "/nordlynx.key"
 )
 
 func envOr(k, d string) string {
@@ -167,7 +168,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, uid, gid int) e
 
 func run(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	cmd.Env = append(os.Environ(), "PATH=/usr/syno/bin:/usr/syno/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if err != nil {
@@ -711,7 +712,11 @@ var managed = []string{"bind-address-ipv4", "bind-address-ipv6", "port-forwardin
 // file, and starts it again.
 func (t *Transmission) restart(edit func(path string) error) error {
 	hostSettings := filepath.Join(t.HostDir, "settings.json")
-	switch t.Kind {
+	kind := t.Kind
+	if !t.canRestart() {
+		kind = "process"
+	}
+	switch kind {
 	case "package":
 		if _, err := run("synopkg", "stop", t.Name); err != nil {
 			return err
@@ -739,6 +744,23 @@ func (t *Transmission) restart(edit func(path string) error) error {
 		}
 		return syscall.Kill(t.PID, syscall.SIGHUP)
 	}
+}
+
+// canRestart reports whether Transmission's service manager is reachable from
+// here (not, for example, from inside a container).
+func (t *Transmission) canRestart() bool {
+	switch t.Kind {
+	case "package":
+		_, err := exec.LookPath("synopkg")
+		if err != nil {
+			_, err = os.Stat("/usr/syno/bin/synopkg")
+		}
+		return err == nil
+	case "docker":
+		_, err := os.Stat(dockerBin())
+		return err == nil
+	}
+	return false
 }
 
 func waitGone(pid int) {
@@ -873,7 +895,7 @@ func (d *daemon) step() {
 		s.Transmission = TrStatus{Found: true, Kind: tr.Kind, Name: tr.Name, Bound: boundToTunnel(tr.PID)}
 		if !tr.SameNet {
 			s.Transmission.Notice = "Transmission runs in its own network (for example a Docker bridge network), so it can't use the tunnel. Switch its container to the host network."
-		} else if tr.Kind == "process" && !s.Transmission.Bound {
+		} else if !tr.canRestart() && !s.Transmission.Bound {
 			s.Transmission.Notice = "Transmission isn't a DSM package or container, so it can't be restarted automatically. Restart it once to move all of its traffic onto the VPN."
 		}
 	}
@@ -913,7 +935,7 @@ func (d *daemon) step() {
 		needsFile := cur != nil && str(cur.m["bind-address-ipv4"]) != tunAddr
 		// A package or container can be restarted until every socket is on
 		// the tunnel; a bare process only gets its settings file changed.
-		needsRebind := !s.Transmission.Bound && tr.Kind != "process"
+		needsRebind := !s.Transmission.Bound && tr.canRestart()
 		if (needsFile || needsRebind) && time.Since(d.lastBind) > 3*time.Minute {
 			d.lastBind = time.Now()
 			if err := bindTransmission(tr); err != nil {

@@ -37,6 +37,20 @@ sh /var/packages/NordVPNTransmission/target/bin/root-helper.sh
 
 Then select it and click **Run** once.
 
+## Docker
+
+The helper is also published as a container image on GitHub Packages, for Linux hosts that run Transmission directly or in Docker (on the **host** network):
+
+```sh
+docker run -d --name nordvpn-transmission --restart unless-stopped \
+  --network host --pid host --cap-add NET_ADMIN --device /dev/net/tun \
+  -v /path/to/nordvpn:/config \
+  -e NORDVPN_TOKEN=<access token> -e NORDVPN_COUNTRY=NL \
+  ghcr.io/dtheofilopoulos/nordvpn-transmission
+```
+
+`--pid host` lets it find Transmission and bind it to the tunnel. Settings are kept in `/config`; the control port (9095) serves the same settings page as on Synology. From a container the helper can't restart Transmission's own service, so restart Transmission once after the VPN first connects.
+
 # Using it
 
 * **Turn it on or off** in Package Center (Run / Stop), in the settings panel, or from Transmissionic's status bar.
