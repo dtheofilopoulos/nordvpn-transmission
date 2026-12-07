@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -114,6 +115,13 @@ var auths = &authCache{ok: map[string]time.Time{}}
 
 // allowed asks Transmission whether it accepts this request's login.
 func (d *daemon) allowed(r *http.Request) bool {
+	// The DSM settings window, through index.cgi on this machine.
+	if k := r.Header.Get(cgiKeyHeader); k != "" && cgiKey != "" && k == cgiKey {
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
 	h := r.Header.Get("Authorization")
 	auths.mu.Lock()
 	if exp, ok := auths.ok[h]; ok && time.Now().Before(exp) {
@@ -356,7 +364,6 @@ func (d *daemon) routes() http.Handler {
 		}
 		reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
 		if newPort > 0 {
-			setShortcutPort(newPort)
 			go func() { time.Sleep(500 * time.Millisecond); d.serveAPI(newPort) }()
 		}
 		d.kick()
@@ -417,25 +424,4 @@ func updateConfig(change func(map[string]any) error) error {
 		}
 	}
 	return writeFileAtomic(path, append(out, '\n'), mode, uid, gid)
-}
-
-// setShortcutPort keeps the DSM main-menu shortcut pointing at the panel.
-func setShortcutPort(port int) {
-	path := pkgDir + "/target/ui/config"
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	re := regexp.MustCompile(`"port":\s*"\d+"`)
-	out := re.ReplaceAll(b, []byte(`"port": "`+strconv.Itoa(port)+`"`))
-	if !bytes.Equal(out, b) {
-		fi, _ := os.Stat(path)
-		uid, gid := -1, -1
-		if fi != nil {
-			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-				uid, gid = int(st.Uid), int(st.Gid)
-			}
-		}
-		_ = writeFileAtomic(path, out, 0644, uid, gid)
-	}
 }

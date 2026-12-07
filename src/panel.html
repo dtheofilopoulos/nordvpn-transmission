@@ -55,9 +55,13 @@
   .note.bad { color: var(--bad); } .note.warn { color: var(--warn); }
   pre { margin: 0; padding: 12px 24px 16px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
         max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  .banner { background: var(--panel); border: 1px solid var(--bad); color: var(--bad); border-radius: var(--r-lg);
+            padding: 14px 24px; margin: 0 0 16px; font-size: 14px; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg);
            padding: 10px 16px; border-radius: var(--r); font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
+  body.in-dsm header h1, body.in-dsm header img { display: none; }
+  body.in-dsm header { justify-content: flex-end; }
   @media (max-width: 560px) { input[type=password], input[type=text] { width: 100%; } .row.stack { flex-wrap: wrap; } }
 </style>
 </head>
@@ -68,6 +72,8 @@
     <h1>NordVPN for Transmission</h1>
     <span class="pill" id="pill"><i></i><span id="pillText">Loading…</span></span>
   </header>
+
+  <p class="banner" id="down" hidden></p>
 
   <section>
     <h2>Connection</h2>
@@ -139,18 +145,31 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let busy = false;
+// Inside DSM the page is served by DSM and talks to the helper through
+// index.cgi; on the helper's own port it talks to the helper directly.
+const IN_DSM = location.pathname.indexOf("/webman/3rdparty/") >= 0;
+if (IN_DSM) document.body.classList.add("in-dsm");
+const url = (p) => IN_DSM ? "index.cgi?p=" + encodeURIComponent(p) : p;
+function synoToken() {
+  try { const t = window.parent.SYNO.SDS.Session.SynoToken; if (t) return t; } catch (e) {}
+  const m = location.hash.match(/[#&]t=([^&]+)/);
+  return m ? decodeURIComponent(m[1]) : "";
+}
 
 function toast(msg) {
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
 }
 async function api(path, body) {
-  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
-  const r = await fetch(path, Object.assign({ credentials: "same-origin", cache: "no-store" }, opt));
+  const headers = { "Content-Type": "application/json" };
+  if (IN_DSM) headers["X-SYNO-TOKEN"] = synoToken();
+  const opt = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
+  const r = await fetch(url(path), Object.assign({ credentials: "same-origin", cache: "no-store" }, opt));
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  if (!r.ok) throw new Error(j.error === "helper_down" ? HELPER_DOWN : (j.error || ("HTTP " + r.status)));
   return j;
 }
+const HELPER_DOWN = "The VPN helper isn't running yet. The Transmissionic updater task starts it: open Control Panel → Task Scheduler, select that task and click Run.";
 function ago(s) {
   if (s == null || s < 0) return "never";
   if (s < 60) return s + " s ago";
@@ -176,7 +195,12 @@ function render(s) {
   if (s.account) $("tokenHint").textContent = "Current token ends in " + s.account + ". Create a new one at my.nordaccount.com → NordVPN → Manual setup.";
 }
 async function refresh() {
-  try { render(await api("vpn/status")); } catch (e) { $("pillText").textContent = e.message; }
+  try { render(await api("vpn/status")); $("down").hidden = true; }
+  catch (e) {
+    const down = e.message === HELPER_DOWN;
+    $("down").hidden = false; $("down").textContent = e.message;
+    $("pill").className = "pill bad"; $("pillText").textContent = down ? "Helper not running" : "Error";
+  }
   try { const l = await api("vpn/log"); const el = $("log"); const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
         el.textContent = l.lines.join("\n") || "Nothing yet."; if (atEnd) el.scrollTop = el.scrollHeight; } catch (e) {}
 }

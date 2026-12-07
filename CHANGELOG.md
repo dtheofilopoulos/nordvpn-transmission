@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+- Settings open in a DSM window (DSM serves the page and checks your DSM login) instead of a browser tab on a separate port
+- Clear message in the settings window when the helper isn't running yet
+- New icon
+
 ## 1.1.0
 - Settings panel in the DSM main menu: switch the VPN on or off, pick a country, switch server, replace the access token, see the log
 - Status and controls in the Transmissionic web interface

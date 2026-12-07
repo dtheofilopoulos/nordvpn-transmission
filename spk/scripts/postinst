@@ -11,9 +11,4 @@ if [ -n "$wizard_token" ] || [ ! -f "$VAR/config.json" ]; then
     printf '{\n  "token": "%s",\n  "country": "%s",\n  "api_port": %s\n}\n' "$token" "$country" "$port" > "$VAR/config.json"
     chmod 600 "$VAR/config.json"
 fi
-# Point the main-menu shortcut at the control port (also after upgrades).
-port=$(sed -n 's/.*"api_port": *\([0-9][0-9]*\).*/\1/p' "$VAR/config.json" 2>/dev/null)
-if [ -n "$port" ] && [ -f "$SYNOPKG_PKGDEST/ui/config" ]; then
-    sed -i "s/\"port\": \"[0-9]*\"/\"port\": \"$port\"/" "$SYNOPKG_PKGDEST/ui/config"
-fi
 exit 0

@@ -988,6 +988,9 @@ func runDaemon() error {
 	rotateLog()
 	log.Printf("nordvpnd %s started", version)
 	d := &daemon{wake: make(chan struct{}, 1)}
+	if packageInstalled() {
+		cgiKey = ensureCGIKey()
+	}
 	if cfg, err := loadConfig(); err == nil || os.IsNotExist(err) {
 		go d.serveAPI(apiPort(cfg))
 	}
@@ -1102,6 +1105,8 @@ func main() {
 		for _, s := range list {
 			fmt.Printf("%-24s %-28s load %3d%%\n", s.Hostname, s.City, s.Load)
 		}
+	case "cgi":
+		err = runCGI()
 	case "version":
 		fmt.Println(version)
 	default:

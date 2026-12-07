@@ -23,7 +23,7 @@ Made for the DS720+ and other Intel/AMD (x86_64) models on DSM 7.
 
 That's all if you use the [Transmissionic updater](https://github.com/dtheofilopoulos/Transmissionic#install-on-synology) task: within the hour it starts the VPN helper, and from then on the helper starts at every boot. To start it right away, select the updater task in Task Scheduler and click **Run**.
 
-Settings and status: **Main menu → NordVPN for Transmission**. Sign in with your Transmission login.
+Settings and status: **Main menu → NordVPN for Transmission** opens in a DSM window; DSM administrators only.
 
 ## Why a helper?
 
@@ -48,7 +48,8 @@ Then select it and click **Run** once.
 * A userspace WireGuard interface, `nordlynx`, holds the address `10.5.0.2`.
 * A routing rule sends everything from `10.5.0.2` through the tunnel, with a blackhole route behind it: that's the kill switch.
 * Transmission is bound to `10.5.0.2` (`bind-address-ipv4`), so its peers, trackers, DHT and µTP all use the tunnel. Its IPv6 is bound to `::1`, so nothing leaks over IPv6. Its original settings are saved and put back when the VPN is turned off or the package is removed.
-* The settings panel and Transmissionic's controls talk to the helper on the control port (9095 by default, chosen at install). A request is accepted only if Transmission accepts the same login.
+* The DSM settings window is served by DSM; its `index.cgi` checks that you're signed in to DSM as an administrator and passes requests to the helper on `127.0.0.1`.
+* Transmissionic's controls talk to the helper on the control port (9095 by default, chosen at install). A request there is accepted only if Transmission accepts the same login.
 * Status for the web interface is also written to `vpn.json` in Transmission's web folder.
 
 Log: `/var/log/nordvpnd.log`. Status from SSH: `sudo /var/packages/NordVPNTransmission/target/bin/nordvpnd status`.

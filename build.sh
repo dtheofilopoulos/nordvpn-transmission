@@ -10,6 +10,10 @@ rm -rf out stage && mkdir -p out stage/pkg/bin stage/spk
     go build -trimpath -ldflags "-s -w -X main.version=$VER-$BUILD" -o ../stage/pkg/bin/nordvpnd .)
 cp scripts/root-helper.sh stage/pkg/bin/
 cp -r spk/ui stage/pkg/ui
+cp src/panel.html stage/pkg/ui/index.html
+cp src/icon.png stage/pkg/ui/icon.png
+sed -i "s/@VERSION@/$VER-$BUILD/" stage/pkg/ui/config
+chmod 755 stage/pkg/ui/index.cgi
 cp LICENSE THIRD_PARTY_NOTICES stage/pkg/
 tar -C stage/pkg --owner=0 --group=0 -czf stage/spk/package.tgz .
 cp -r spk/scripts spk/conf spk/WIZARD_UIFILES spk/PACKAGE_ICON.PNG spk/PACKAGE_ICON_256.PNG LICENSE stage/spk/

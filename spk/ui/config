@@ -1,14 +1,22 @@
 {
-    ".url": {
-        "com.dtheofilopoulos.nordvpntransmission": {
-            "type": "url",
-            "icon": "images/nordvpn_{0}.png",
+    "nordvpn.js": {
+        "SYNO.SDS.NordVPNTransmission.Instance": {
+            "type": "app",
             "title": "NordVPN for Transmission",
             "desc": "Settings and status of the VPN for Transmission",
+            "icon": "images/nordvpn_{0}.png",
+            "version": "@VERSION@",
             "allUsers": false,
-            "protocol": "http",
-            "port": "9095",
-            "url": "/"
+            "allowMultiInstance": false,
+            "hidden": false,
+            "appWindow": "SYNO.SDS.NordVPNTransmission.Window",
+            "depend": ["SYNO.SDS.NordVPNTransmission.Window"]
+        },
+        "SYNO.SDS.NordVPNTransmission.Window": {
+            "type": "lib",
+            "title": "NordVPN for Transmission",
+            "icon": "images/nordvpn_{0}.png",
+            "depend": []
         }
     }
 }
