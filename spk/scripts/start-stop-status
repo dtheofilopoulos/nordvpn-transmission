@@ -1,0 +1,29 @@
+#!/bin/sh
+. "$(dirname "$0")/common"
+case "$1" in
+    start)
+        echo on > "$VAR/state"
+        if helper_running; then
+            log "VPN requested; the helper is connecting"
+        else
+            log "VPN requested. The root helper isn't running yet; the Transmissionic updater task starts it within the hour."
+        fi
+        exit 0
+        ;;
+    stop)
+        echo off > "$VAR/state"
+        log "VPN stopped; Transmission gets its own network settings back"
+        exit 0
+        ;;
+    status)
+        [ "$(cat "$VAR/state" 2>/dev/null)" = "on" ] && exit 0
+        exit 3
+        ;;
+    log)
+        echo "/var/log/nordvpnd.log"
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac

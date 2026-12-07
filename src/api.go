@@ -1,0 +1,441 @@
+package main
+
+// The control service and status file used by the Transmissionic web UI.
+//
+// Status: written as vpn.json into Transmission's own web folder, so the web
+// UI can read it from the same address as Transmission, from anywhere.
+//
+// Control: a small HTTP service (default port 9095). A request is accepted
+// only if Transmission itself accepts the same login, so it is exactly as
+// open or as closed as Transmission's web interface.
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+func apiPort(c Config) int {
+	if c.APIPort > 0 && c.APIPort < 65536 {
+		return c.APIPort
+	}
+	return defaultAPIPort
+}
+
+// webDir finds the folder Transmission serves its web interface from, as a
+// path we can write to (through /proc/<pid>/root for containers).
+func webDir(t *Transmission) string {
+	if t == nil {
+		return ""
+	}
+	root := fmt.Sprintf("/proc/%d/root", t.PID)
+	var cands []string
+	for _, kv := range strings.Split(readProc(t.PID, "environ"), "\x00") {
+		if v, ok := strings.CutPrefix(kv, "TRANSMISSION_WEB_HOME="); ok && v != "" {
+			cands = append(cands, v)
+		}
+	}
+	if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", t.PID)); err == nil {
+		prefix := filepath.Dir(filepath.Dir(exe))
+		cands = append(cands,
+			filepath.Join(prefix, "share/transmission/public_html"),
+			filepath.Join(prefix, "share/transmission/web"))
+	}
+	cands = append(cands, "/usr/share/transmission/public_html", "/usr/share/transmission/web")
+	for _, c := range cands {
+		if fi, err := os.Stat(filepath.Join(root, c, "index.html")); err == nil && !fi.IsDir() {
+			return filepath.Join(root, c)
+		}
+	}
+	return ""
+}
+
+//go:embed panel.html
+var panelHTML []byte
+
+//go:embed icon.png
+var iconPNG []byte
+
+var lastPublished []byte
+
+// publishToWebUI writes vpn.json for the web UI; nil removes it.
+func publishToWebUI(t *Transmission, s *Status) {
+	dir := webDir(t)
+	if dir == "" {
+		return
+	}
+	path := filepath.Join(dir, "vpn.json")
+	if s == nil {
+		_ = os.Remove(path)
+		lastPublished = nil
+		return
+	}
+	pub := *s
+	pub.Updated = s.Updated.Truncate(time.Second)
+	b, _ := json.Marshal(pub)
+	if bytes.Equal(b, lastPublished) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+	}
+	uid, gid := -1, -1
+	if fi, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			uid, gid = int(st.Uid), int(st.Gid)
+		}
+	}
+	if err := writeFileAtomic(path, b, 0644, uid, gid); err == nil {
+		lastPublished = b
+	}
+}
+
+// ---------------------------------------------------------------------------
+
+type authCache struct {
+	mu sync.Mutex
+	ok map[string]time.Time
+}
+
+var auths = &authCache{ok: map[string]time.Time{}}
+
+// allowed asks Transmission whether it accepts this request's login.
+func (d *daemon) allowed(r *http.Request) bool {
+	h := r.Header.Get("Authorization")
+	auths.mu.Lock()
+	if exp, ok := auths.ok[h]; ok && time.Now().Before(exp) {
+		auths.mu.Unlock()
+		return true
+	}
+	auths.mu.Unlock()
+
+	d.mu.Lock()
+	t := d.tr
+	d.mu.Unlock()
+	if t == nil {
+		return false
+	}
+	st, err := readSettings(t.Settings)
+	if err != nil {
+		return false
+	}
+	port := str(st.m["rpc-port"])
+	if port == "" {
+		port = "9091"
+	}
+	base := str(st.m["rpc-url"])
+	if base == "" {
+		base = "/transmission/"
+	}
+	req, _ := http.NewRequest("POST", "http://127.0.0.1:"+port+strings.TrimSuffix(base, "/")+"/rpc", strings.NewReader(`{"method":"session-get","arguments":{"fields":["version"]}}`))
+	if h != "" {
+		req.Header.Set("Authorization", h)
+	}
+	c := &http.Client{Timeout: 5 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	if resp.StatusCode == 200 || resp.StatusCode == 409 {
+		auths.mu.Lock()
+		auths.ok[h] = time.Now().Add(time.Minute)
+		auths.mu.Unlock()
+		return true
+	}
+	return false
+}
+
+func (d *daemon) kick() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+var countryCache struct {
+	sync.Mutex
+	list []map[string]string
+	at   time.Time
+}
+
+func countries() ([]map[string]string, error) {
+	countryCache.Lock()
+	defer countryCache.Unlock()
+	if countryCache.list != nil && time.Since(countryCache.at) < 24*time.Hour {
+		return countryCache.list, nil
+	}
+	var raw []struct {
+		Code string `json:"code"`
+		Name string `json:"name"`
+	}
+	if err := apiGet("/servers/countries", "", &raw); err != nil {
+		return nil, err
+	}
+	out := make([]map[string]string, 0, len(raw))
+	for _, c := range raw {
+		out = append(out, map[string]string{"code": strings.ToUpper(c.Code), "name": c.Name})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i]["name"] < out[j]["name"] })
+	countryCache.list, countryCache.at = out, time.Now()
+	return out, nil
+}
+
+func setCountry(code string) error {
+	return updateConfig(func(m map[string]any) error { m["country"] = code; return nil })
+}
+
+func setEnabled(on bool) error {
+	v := "off"
+	if on {
+		v = "on"
+	}
+	return os.WriteFile(filepath.Join(varDir, "state"), []byte(v+"\n"), 0644)
+}
+
+var ccRe = regexp.MustCompile(`^([A-Z]{2})?$`)
+
+var srvMu sync.Mutex
+var curSrv *http.Server
+
+// serveAPI starts (or moves) the control service to port.
+func (d *daemon) serveAPI(port int) {
+	srvMu.Lock()
+	if curSrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = curSrv.Shutdown(ctx)
+		cancel()
+	}
+	srv := &http.Server{Addr: ":" + strconv.Itoa(port), Handler: d.routes(), ReadHeaderTimeout: 10 * time.Second}
+	curSrv = srv
+	srvMu.Unlock()
+	log.Printf("control service and settings panel on port %d", port)
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Printf("control service: %v (the web UI can show the VPN but not change it)", err)
+	}
+}
+
+func (d *daemon) routes() http.Handler {
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	guard := func(method string, h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if o := r.Header.Get("Origin"); o != "" {
+				w.Header().Set("Access-Control-Allow-Origin", o)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "600")
+				if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
+					w.Header().Set("Access-Control-Allow-Private-Network", "true")
+				}
+			}
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(204)
+				return
+			}
+			if r.Method != method {
+				reply(w, 405, map[string]string{"error": "method not allowed"})
+				return
+			}
+			if !d.allowed(r) {
+				reply(w, 401, map[string]string{"error": "Transmission didn't accept this login"})
+				return
+			}
+			h(w, r)
+		}
+	}
+	var body = func(r *http.Request, v any) error {
+		return json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(v)
+	}
+	mux.HandleFunc("/vpn/status", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		s := d.snap
+		d.mu.Unlock()
+		reply(w, 200, s)
+	}))
+	mux.HandleFunc("/vpn/countries", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		list, err := countries()
+		if err != nil {
+			reply(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, list)
+	}))
+	mux.HandleFunc("/vpn/state", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := body(r, &in); err != nil || in.Enabled == nil {
+			reply(w, 400, map[string]string{"error": `send {"enabled": true|false}`})
+			return
+		}
+		if err := setEnabled(*in.Enabled); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		log.Printf("web UI turned the VPN %s", map[bool]string{true: "on", false: "off"}[*in.Enabled])
+		d.kick()
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/country", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Country string `json:"country"`
+		}
+		if err := body(r, &in); err != nil || !ccRe.MatchString(strings.ToUpper(in.Country)) {
+			reply(w, 400, map[string]string{"error": "use a two-letter country code, or an empty one for the fastest server"})
+			return
+		}
+		if err := setCountry(strings.ToUpper(in.Country)); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		log.Printf("web UI chose country %q", strings.ToUpper(in.Country))
+		d.reconnect.Store(true)
+		d.kick()
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/reconnect", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		d.reconnect.Store(true)
+		d.kick()
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/settings", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Token   *string `json:"token"`
+			APIPort *int    `json:"api_port"`
+		}
+		if err := body(r, &in); err != nil {
+			reply(w, 400, map[string]string{"error": "bad request"})
+			return
+		}
+		newPort := 0
+		err := updateConfig(func(m map[string]any) error {
+			if in.Token != nil {
+				t := strings.TrimSpace(*in.Token)
+				if len(t) < 20 || strings.ContainsAny(t, "\"\\ ") {
+					return fmt.Errorf("that doesn't look like a NordVPN access token")
+				}
+				m["token"] = t
+			}
+			if in.APIPort != nil {
+				if *in.APIPort < 1024 || *in.APIPort > 65535 {
+					return fmt.Errorf("use a port between 1024 and 65535")
+				}
+				m["api_port"] = *in.APIPort
+				newPort = *in.APIPort
+			}
+			return nil
+		})
+		if err != nil {
+			reply(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if in.Token != nil {
+			_ = os.Remove(keyPath) // the NordLynx key belongs to the account
+			d.reconnect.Store(true)
+			log.Printf("access token replaced")
+		}
+		reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
+		if newPort > 0 {
+			setShortcutPort(newPort)
+			go func() { time.Sleep(500 * time.Millisecond); d.serveAPI(newPort) }()
+		}
+		d.kick()
+	}))
+	mux.HandleFunc("/vpn/log", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := os.ReadFile(logPath)
+		lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+		if len(lines) > 80 {
+			lines = lines[len(lines)-80:]
+		}
+		reply(w, 200, map[string]any{"lines": lines})
+	}))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		if !d.allowed(r) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="NordVPN for Transmission (use your Transmission login)", charset="UTF-8"`)
+			http.Error(w, "Sign in with your Transmission login.", 401)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		_, _ = w.Write(panelHTML)
+	})
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "max-age=86400")
+		_, _ = w.Write(iconPNG)
+	})
+	return mux
+}
+
+func updateConfig(change func(map[string]any) error) error {
+	path := filepath.Join(varDir, "config.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	m := map[string]any{}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		return err
+	}
+	if err := change(m); err != nil {
+		return err
+	}
+	out, _ := json.MarshalIndent(m, "", "  ")
+	uid, gid := -1, -1
+	mode := os.FileMode(0600)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			uid, gid = int(st.Uid), int(st.Gid)
+		}
+	}
+	return writeFileAtomic(path, append(out, '\n'), mode, uid, gid)
+}
+
+// setShortcutPort keeps the DSM main-menu shortcut pointing at the panel.
+func setShortcutPort(port int) {
+	path := pkgDir + "/target/ui/config"
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	re := regexp.MustCompile(`"port":\s*"\d+"`)
+	out := re.ReplaceAll(b, []byte(`"port": "`+strconv.Itoa(port)+`"`))
+	if !bytes.Equal(out, b) {
+		fi, _ := os.Stat(path)
+		uid, gid := -1, -1
+		if fi != nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				uid, gid = int(st.Uid), int(st.Gid)
+			}
+		}
+		_ = writeFileAtomic(path, out, 0644, uid, gid)
+	}
+}

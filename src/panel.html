@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NordVPN for Transmission</title>
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    --bg: #f6f7fb; --panel: #ffffff; --line: #e6e9f0; --text: #141a2b; --muted: #6b7489;
+    --primary: #3b6cf6; --primary-soft: rgba(59,108,246,.12); --ok: #1f9d63; --bad: #d64545; --warn: #c98a14;
+    --r: 10px; --r-lg: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #070d1b; --panel: #0d162b; --line: #222d45; --text: #e8ecf6; --muted: #8a94a8;
+            --primary: #6f8cff; --primary-soft: rgba(111,140,255,.16); --ok: #3ccf8e; --bad: #ff6b6b; --warn: #f0b44c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  header img { width: 36px; height: 36px; border-radius: 9px; }
+  h1 { font-size: 18px; margin: 0; font-weight: 700; flex: 1; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border-radius: 999px;
+          font-size: 13px; font-weight: 600; border: 1px solid var(--line); }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.ok i { background: var(--ok); } .pill.bad i { background: var(--bad); } .pill.warn i { background: var(--warn); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); margin-bottom: 16px; }
+  section h2 { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); margin: 0;
+               padding: 16px 24px 4px; text-transform: none; }
+  .row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 8px 24px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .label { flex: 1; min-width: 0; }
+  .row .label small { display: block; color: var(--muted); font-size: 13px; }
+  .row .value { color: var(--muted); text-align: right; font-size: 14px; overflow-wrap: anywhere; }
+  select, input[type=text], input[type=password], input[type=number] {
+    height: 36px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text);
+    font: inherit; font-size: 14px; padding: 0 12px; min-width: 0; }
+  select { padding-right: 28px; }
+  input[type=password], input[type=text] { width: 260px; }
+  input[type=number] { width: 110px; }
+  button { height: 36px; border: 0; border-radius: var(--r); padding: 0 16px; font: inherit; font-size: 14px; font-weight: 600;
+           cursor: pointer; background: var(--primary); color: #fff; }
+  button.ghost { background: var(--primary-soft); color: var(--primary); }
+  button:disabled { opacity: .5; cursor: default; }
+  .switch { position: relative; width: 44px; height: 24px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--line); transition: background .2s; cursor: pointer; }
+  .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%;
+                        background: #fff; transition: transform .2s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .switch input:checked + span { background: var(--primary); }
+  .switch input:checked + span::after { transform: translateX(20px); }
+  .note { padding: 0 24px 16px; color: var(--muted); font-size: 13px; }
+  .note.bad { color: var(--bad); } .note.warn { color: var(--warn); }
+  pre { margin: 0; padding: 12px 24px 16px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
+        max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg);
+           padding: 10px 16px; border-radius: var(--r); font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  @media (max-width: 560px) { input[type=password], input[type=text] { width: 100%; } .row.stack { flex-wrap: wrap; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon.png" alt="">
+    <h1>NordVPN for Transmission</h1>
+    <span class="pill" id="pill"><i></i><span id="pillText">Loading…</span></span>
+  </header>
+
+  <section>
+    <h2>Connection</h2>
+    <div class="row">
+      <div class="label">Send Transmission through NordVPN<small>Everything else on the NAS keeps your normal connection.</small></div>
+      <label class="switch"><input type="checkbox" id="enabled"><span></span></label>
+    </div>
+    <div class="row">
+      <div class="label">Country<small>P2P servers only.</small></div>
+      <select id="country"><option value="">Fastest near you</option></select>
+    </div>
+    <div class="row">
+      <div class="label">Server</div>
+      <div class="value" id="server">–</div>
+    </div>
+    <div class="row">
+      <div class="label">VPN address</div>
+      <div class="value" id="exit">–</div>
+    </div>
+    <div class="row">
+      <div class="label">Last handshake</div>
+      <div class="value" id="hs">–</div>
+    </div>
+    <div class="row">
+      <div class="label">Switch to another server</div>
+      <button class="ghost" id="reconnect">Switch server</button>
+    </div>
+    <p class="note bad" id="error" hidden></p>
+  </section>
+
+  <section>
+    <h2>Transmission</h2>
+    <div class="row">
+      <div class="label">Uses the VPN</div>
+      <div class="value" id="trBound">–</div>
+    </div>
+    <div class="row">
+      <div class="label">Kill switch<small>Blocks Transmission's traffic whenever the VPN is down.</small></div>
+      <div class="value" id="ks">–</div>
+    </div>
+    <div class="row">
+      <div class="label">Installed as</div>
+      <div class="value" id="trKind">–</div>
+    </div>
+    <p class="note warn" id="trNotice" hidden></p>
+    <p class="note">NordVPN doesn't forward ports, so Transmission's port test reports a closed port while the VPN is on. Downloads still work.</p>
+  </section>
+
+  <section>
+    <h2>Account and access</h2>
+    <div class="row stack">
+      <div class="label">NordVPN access token<small id="tokenHint">Create one at my.nordaccount.com → NordVPN → Manual setup.</small></div>
+      <input type="password" id="token" placeholder="Paste a new token" autocomplete="off">
+      <button id="saveToken">Replace</button>
+    </div>
+    <div class="row stack">
+      <div class="label">Control port<small>This page and Transmissionic's VPN controls use it.</small></div>
+      <input type="number" id="port" min="1024" max="65535">
+      <button class="ghost" id="savePort">Change</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Log</h2>
+    <pre id="log">…</pre>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let busy = false;
+
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600);
+}
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, Object.assign({ credentials: "same-origin", cache: "no-store" }, opt));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+}
+function ago(s) {
+  if (s == null || s < 0) return "never";
+  if (s < 60) return s + " s ago";
+  return Math.round(s / 60) + " min ago";
+}
+function render(s) {
+  const pill = $("pill");
+  pill.className = "pill " + (!s.enabled ? "" : s.connected ? "ok" : "bad");
+  $("pillText").textContent = !s.enabled ? "Off" : s.connected ? "Protected" : (s.kill_switch ? "Blocked, reconnecting" : "Connecting");
+  if (!busy) {
+    $("enabled").checked = !!s.enabled;
+    if (document.activeElement !== $("country")) $("country").value = s.country || "";
+    if (document.activeElement !== $("port")) $("port").value = s.api_port || location.port;
+  }
+  $("server").textContent = s.server ? (s.server_city ? s.server_city + " · " : "") + s.server : "–";
+  $("exit").textContent = s.exit_ip ? s.exit_ip + (s.protected === true ? " (NordVPN)" : "") : "–";
+  $("hs").textContent = s.enabled ? ago(s.last_handshake_seconds) : "–";
+  $("trBound").textContent = !s.transmission.found ? "Transmission isn't running" : s.transmission.bound ? "Yes" : (s.enabled ? "Not yet" : "No");
+  $("ks").textContent = s.kill_switch ? "On" : "Off";
+  $("trKind").textContent = s.transmission.found ? ({ package: "DSM package", docker: "Docker container", process: "Program" }[s.transmission.kind] || s.transmission.kind) + (s.transmission.name ? " · " + s.transmission.name : "") : "–";
+  $("trNotice").hidden = !s.transmission.notice; $("trNotice").textContent = s.transmission.notice || "";
+  $("error").hidden = !s.error; $("error").textContent = s.error || "";
+  if (s.account) $("tokenHint").textContent = "Current token ends in " + s.account + ". Create a new one at my.nordaccount.com → NordVPN → Manual setup.";
+}
+async function refresh() {
+  try { render(await api("vpn/status")); } catch (e) { $("pillText").textContent = e.message; }
+  try { const l = await api("vpn/log"); const el = $("log"); const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+        el.textContent = l.lines.join("\n") || "Nothing yet."; if (atEnd) el.scrollTop = el.scrollHeight; } catch (e) {}
+}
+async function act(fn, ok) {
+  busy = true;
+  try { await fn(); if (ok) toast(ok); } catch (e) { toast(e.message); }
+  busy = false; setTimeout(refresh, 600);
+}
+$("enabled").onchange = (e) => act(() => api("vpn/state", { enabled: e.target.checked }), e.target.checked ? "Connecting…" : "VPN off");
+$("country").onchange = (e) => act(() => api("vpn/country", { country: e.target.value }), "Switching country…");
+$("reconnect").onclick = () => act(() => api("vpn/reconnect", {}), "Switching server…");
+$("saveToken").onclick = () => {
+  const v = $("token").value.trim(); if (!v) return toast("Paste a token first");
+  act(() => api("vpn/settings", { token: v }).then(() => { $("token").value = ""; }), "Token replaced, reconnecting…");
+};
+$("savePort").onclick = () => {
+  const p = parseInt($("port").value, 10);
+  act(async () => {
+    await api("vpn/settings", { api_port: p });
+    toast("Moving to port " + p + "…");
+    setTimeout(() => { location.href = location.protocol + "//" + location.hostname + ":" + p + "/"; }, 1500);
+  });
+};
+api("vpn/countries").then((list) => {
+  const sel = $("country"), cur = sel.value;
+  for (const c of list) { const o = document.createElement("option"); o.value = c.code; o.textContent = c.name; sel.appendChild(o); }
+  refresh().then(() => { if (cur) sel.value = cur; });
+}).catch(() => {});
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

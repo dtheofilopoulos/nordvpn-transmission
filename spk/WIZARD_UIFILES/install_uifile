@@ -1,0 +1,65 @@
+[
+    {
+        "step_title": "NordVPN account",
+        "items": [
+            {
+                "type": "password",
+                "desc": "Paste a NordVPN access token. Create one at my.nordaccount.com: NordVPN → Manual setup → Access token. Your password is never stored on the NAS.",
+                "subitems": [
+                    {
+                        "key": "wizard_token",
+                        "desc": "Access token",
+                        "validator": {
+                            "allowBlank": false,
+                            "minLength": 20
+                        }
+                    }
+                ]
+            },
+            {
+                "type": "textfield",
+                "desc": "Choose the country to connect to as a two-letter code, for example GR, NL or CH. Leave it empty to use the fastest P2P server near you.",
+                "subitems": [
+                    {
+                        "key": "wizard_country",
+                        "desc": "Country",
+                        "defaultValue": "",
+                        "validator": {
+                            "allowBlank": true,
+                            "regex": {
+                                "expr": "/^([A-Za-z]{2})?$/",
+                                "errorText": "Use a two-letter country code, or leave it empty."
+                            }
+                        }
+                    }
+                ]
+            },
+            {
+                "type": "textfield",
+                "desc": "The Transmissionic web interface uses this port to switch the VPN on or off and change country. Pick one nothing else on the NAS uses.",
+                "subitems": [
+                    {
+                        "key": "wizard_api_port",
+                        "desc": "Control port",
+                        "defaultValue": "9095",
+                        "validator": {
+                            "allowBlank": false,
+                            "regex": {
+                                "expr": "/^[1-9][0-9]{2,4}$/",
+                                "errorText": "Use a port number such as 9095."
+                            }
+                        }
+                    }
+                ]
+            }
+        ]
+    },
+    {
+        "step_title": "How it starts",
+        "items": [
+            {
+                "desc": "DSM 7 doesn't let third-party packages run as root, and the VPN needs root for its network interface. A small helper does that part.<br><br>If the <b>Transmissionic updater</b> task is set up, it starts the helper by itself within the hour (or straight away if you run that task now), and from then on at every boot. Nothing else to do.<br><br>Settings and status: <b>Main menu → NordVPN for Transmission</b>."
+            }
+        ]
+    }
+]

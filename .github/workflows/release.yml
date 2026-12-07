@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
+      - name: Build the package
+        id: build
+        run: |
+          (cd src && go mod tidy)
+          SPK=$(./build.sh ${{ github.run_number }} | tail -1)
+          VER=$(cat VERSION)-$(printf '%04d' ${{ github.run_number }})
+          echo "spk=$SPK" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES=$(awk '/^## /{n++} n==1' CHANGELOG.md | tail -n +2)
+          gh release create "${{ steps.build.outputs.tag }}" "${{ steps.build.outputs.spk }}" \
+            --title "NordVPN for Transmission ${{ steps.build.outputs.version }}" \
+            --notes "$NOTES" --latest
+          # Keep the three newest releases
+          gh release list --limit 100 --json tagName --jq '.[3:][].tagName' | while read -r t; do
+            gh release delete "$t" --yes --cleanup-tag
+          done
+
+      - name: Build the Package Center source
+        run: |
+          python3 tools/make_index.py "${{ steps.build.outputs.spk }}" "${{ steps.build.outputs.tag }}"
+          cp site/icon.png site/icons/icon_1024.png 2>/dev/null || true
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
