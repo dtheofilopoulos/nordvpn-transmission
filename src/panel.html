@@ -57,6 +57,17 @@
         max-height: 260px; overflow: auto; white-space: pre-wrap; }
   .banner { background: var(--panel); border: 1px solid var(--bad); color: var(--bad); border-radius: var(--r-lg);
             padding: 14px 24px; margin: 0 0 16px; font-size: 14px; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px;
+           font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .badge.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+  .badge.wait { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
+  .edit { border-top: 1px solid var(--line); padding: 12px 24px 16px; }
+  .edit p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  .edit a { color: var(--primary); text-decoration: none; white-space: nowrap; }
+  .edit-row { display: flex; gap: 8px; }
+  .edit-row input { flex: 1; width: auto; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg);
            padding: 10px 16px; border-radius: var(--r); font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
@@ -124,15 +135,31 @@
 
   <section>
     <h2>Account and access</h2>
-    <div class="row stack">
-      <div class="label">NordVPN access token<small id="tokenHint">Create one at my.nordaccount.com → NordVPN → Manual setup.</small></div>
-      <input type="password" id="token" placeholder="Paste a new token" autocomplete="off">
-      <button id="saveToken">Replace</button>
+    <div class="row">
+      <div class="label">NordVPN account<small id="tokenState">–</small></div>
+      <span class="badge" id="tokenBadge" hidden></span>
+      <button class="ghost" id="editToken">Change token</button>
     </div>
-    <div class="row stack">
-      <div class="label">Control port<small>This page and Transmissionic's VPN controls use it.</small></div>
-      <input type="number" id="port" min="1024" max="65535">
-      <button class="ghost" id="savePort">Change</button>
+    <div class="edit" id="tokenEdit" hidden>
+      <p>Paste a new access token. Create one in your Nord Account under <b>NordVPN → Manual setup → Access token</b>.
+         <a href="https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/" target="_blank" rel="noopener">Open Nord Account</a></p>
+      <div class="edit-row">
+        <input type="password" id="token" placeholder="Access token" autocomplete="off" spellcheck="false">
+        <button class="ghost" id="cancelToken">Cancel</button>
+        <button id="saveToken">Save</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="label">Control port<small>Used by Transmissionic's VPN controls on your home network.</small></div>
+      <span class="value" id="portValue">–</span>
+      <button class="ghost" id="editPort">Change</button>
+    </div>
+    <div class="edit" id="portEdit" hidden>
+      <div class="edit-row">
+        <input type="number" id="port" min="1024" max="65535">
+        <button class="ghost" id="cancelPort">Cancel</button>
+        <button id="savePort">Save</button>
+      </div>
     </div>
   </section>
 
@@ -189,7 +216,7 @@ function render(s) {
   if (!busy) {
     $("enabled").checked = !!s.enabled;
     if (document.activeElement !== $("country")) $("country").value = s.country || "";
-    if (document.activeElement !== $("port")) $("port").value = s.api_port || location.port;
+    $("portValue").textContent = s.api_port || location.port || "9095";
   }
   $("server").textContent = s.server ? (s.server_city ? s.server_city + " · " : "") + s.server : "–";
   $("exit").textContent = s.exit_ip ? s.exit_ip + (s.protected === true ? " (NordVPN)" : "") : "–";
@@ -199,7 +226,16 @@ function render(s) {
   $("trKind").textContent = s.transmission.found ? ({ package: "DSM package", docker: "Docker container", process: "Program" }[s.transmission.kind] || s.transmission.kind) + (s.transmission.name ? " · " + s.transmission.name : "") : "–";
   $("trNotice").hidden = !s.transmission.notice; $("trNotice").textContent = s.transmission.notice || "";
   $("error").hidden = !s.error; $("error").textContent = s.error || "";
-  if (s.account) $("tokenHint").textContent = "Current token ends in " + s.account + ". Create a new one at my.nordaccount.com → NordVPN → Manual setup.";
+  // Account: one clear state instead of a half-filled form
+  const rejected = /token/i.test(s.error || "") && !s.connected;
+  const badge = $("tokenBadge");
+  badge.hidden = false;
+  if (rejected) { badge.className = "badge bad"; badge.textContent = "Token rejected"; }
+  else if (s.connected) { badge.className = "badge ok"; badge.textContent = "Signed in"; }
+  else if (s.enabled) { badge.className = "badge wait"; badge.textContent = "Checking"; }
+  else { badge.hidden = true; }
+  $("tokenState").textContent = s.account ? "Access token ending in " + s.account.replace("…", "") : "No access token yet";
+  if (rejected && $("tokenEdit").hidden) $("tokenEdit").hidden = false;
 }
 async function refresh() {
   try { render(await api("vpn/status")); $("down").hidden = true; }
@@ -219,14 +255,26 @@ async function act(fn, ok) {
 $("enabled").onchange = (e) => act(() => api("vpn/state", { enabled: e.target.checked }), e.target.checked ? "Connecting…" : "VPN off");
 $("country").onchange = (e) => act(() => api("vpn/country", { country: e.target.value }), "Switching country…");
 $("reconnect").onclick = () => act(() => api("vpn/reconnect", {}), "Switching server…");
+function editor(id, open) {
+  $(id + "Edit").hidden = !open;
+  if (open) { const f = $(id === "token" ? "token" : "port"); if (id === "port") f.value = $("portValue").textContent; f.focus(); }
+}
+$("editToken").onclick = () => editor("token", $("tokenEdit").hidden);
+$("cancelToken").onclick = () => { $("token").value = ""; editor("token", false); };
+$("editPort").onclick = () => editor("port", $("portEdit").hidden);
+$("cancelPort").onclick = () => editor("port", false);
+$("token").onkeydown = (e) => { if (e.key === "Enter") $("saveToken").click(); };
+$("port").onkeydown = (e) => { if (e.key === "Enter") $("savePort").click(); };
 $("saveToken").onclick = () => {
   const v = $("token").value.trim(); if (!v) return toast("Paste a token first");
-  act(() => api("vpn/settings", { token: v }).then(() => { $("token").value = ""; }), "Token replaced, reconnecting…");
+  act(() => api("vpn/settings", { token: v }).then(() => { $("token").value = ""; editor("token", false); }), "Token saved, signing in…");
 };
 $("savePort").onclick = () => {
   const p = parseInt($("port").value, 10);
   act(async () => {
     await api("vpn/settings", { api_port: p });
+    editor("port", false);
+    if (IN_DSM) { toast("Control port changed to " + p); return; }
     toast("Moving to port " + p + "…");
     setTimeout(() => { location.href = location.protocol + "//" + location.hostname + ":" + p + "/"; }, 1500);
   });

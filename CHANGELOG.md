@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.4
+- Settings: the account row shows one clear state (Signed in, Checking, Token rejected) and the token ending; changing the token or port opens a small editor instead of an always-empty box
+
 ## 1.2.3
 - Fix: restarting a Transmission DSM package (the helper couldn't find Synology's package tool)
 - Container image on GitHub Packages for Docker hosts

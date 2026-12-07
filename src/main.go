@@ -872,7 +872,7 @@ func (d *daemon) step() {
 	s.Country = cfg.Country
 	s.APIPort = apiPort(cfg)
 	s.Account = ""
-	if len(cfg.Token) > 4 {
+	if len(cfg.Token) >= 4 {
 		s.Account = "…" + cfg.Token[len(cfg.Token)-4:]
 	}
 	defer func() { s.KillSwitch = ruleExists() }()
