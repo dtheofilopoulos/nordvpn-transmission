@@ -165,8 +165,15 @@ async function api(path, body) {
   if (IN_DSM) headers["X-SYNO-TOKEN"] = synoToken();
   const opt = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
   const r = await fetch(url(path), Object.assign({ credentials: "same-origin", cache: "no-store" }, opt));
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error === "helper_down" ? HELPER_DOWN : (j.error || ("HTTP " + r.status)));
+  let status = r.status;
+  let j = await r.json().catch(() => null);
+  if (IN_DSM) {
+    if (!j || typeof j.status !== "number") throw new Error("DSM couldn't run the settings page's script (HTTP " + r.status + "). Try reinstalling the package.");
+    status = j.status; j = j.body || {};
+  }
+  j = j || {};
+  if (status === 401) throw new Error("Sign in to DSM as an administrator to use these settings.");
+  if (status < 200 || status >= 300) throw new Error(j.error === "helper_down" ? HELPER_DOWN : (j.error || ("HTTP " + status)));
   return j;
 }
 const HELPER_DOWN = "The VPN helper isn't running yet. The Transmissionic updater task starts it: open Control Panel → Task Scheduler, select that task and click Run.";

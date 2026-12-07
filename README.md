@@ -48,7 +48,7 @@ Then select it and click **Run** once.
 * A userspace WireGuard interface, `nordlynx`, holds the address `10.5.0.2`.
 * A routing rule sends everything from `10.5.0.2` through the tunnel, with a blackhole route behind it: that's the kill switch.
 * Transmission is bound to `10.5.0.2` (`bind-address-ipv4`), so its peers, trackers, DHT and µTP all use the tunnel. Its IPv6 is bound to `::1`, so nothing leaks over IPv6. Its original settings are saved and put back when the VPN is turned off or the package is removed.
-* The DSM settings window is served by DSM; its `index.cgi` checks that you're signed in to DSM as an administrator and passes requests to the helper on `127.0.0.1`.
+* The DSM settings window is served by DSM; its `index.cgi` passes requests to the helper on `127.0.0.1`, which asks DSM whether the session belongs to an administrator.
 * Transmissionic's controls talk to the helper on the control port (9095 by default, chosen at install). A request there is accepted only if Transmission accepts the same login.
 * Status for the web interface is also written to `vpn.json` in Transmission's web folder.
 

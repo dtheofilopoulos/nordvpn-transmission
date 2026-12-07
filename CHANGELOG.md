@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- Settings window: shows "helper not running" instead of HTTP 503 (DSM's web server was replacing the message)
+- The helper checks the DSM sign-in itself; no shared key on disk
+
 ## 1.2.0
 - Settings open in a DSM window (DSM serves the page and checks your DSM login) instead of a browser tab on a separate port
 - Clear message in the settings window when the helper isn't running yet

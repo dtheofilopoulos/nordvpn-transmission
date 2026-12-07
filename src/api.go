@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -115,12 +116,14 @@ var auths = &authCache{ok: map[string]time.Time{}}
 
 // allowed asks Transmission whether it accepts this request's login.
 func (d *daemon) allowed(r *http.Request) bool {
-	// The DSM settings window, through index.cgi on this machine.
-	if k := r.Header.Get(cgiKeyHeader); k != "" && cgiKey != "" && k == cgiKey {
+	// The DSM settings window, through index.cgi on this machine: check the
+	// DSM session it forwards.
+	if c := r.Header.Get("X-Dsm-Cookie"); c != "" {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-			return true
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return false
 		}
+		return dsmAdmin(c, r.Header.Get("X-Dsm-Token"), r.Header.Get("X-Dsm-Remote"), r.Header.Get("X-Dsm-Server"))
 	}
 	h := r.Header.Get("Authorization")
 	auths.mu.Lock()
@@ -364,6 +367,7 @@ func (d *daemon) routes() http.Handler {
 		}
 		reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
 		if newPort > 0 {
+			writePortFile(newPort)
 			go func() { time.Sleep(500 * time.Millisecond); d.serveAPI(newPort) }()
 		}
 		d.kick()
@@ -424,4 +428,70 @@ func updateConfig(change func(map[string]any) error) error {
 		}
 	}
 	return writeFileAtomic(path, append(out, '\n'), mode, uid, gid)
+}
+
+func mustConfig() Config {
+	c, _ := loadConfig()
+	return c
+}
+
+// writePortFile tells the DSM window's index.cgi where the helper listens.
+func writePortFile(port int) {
+	dir := pkgDir + "/target/ui"
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		return
+	}
+	_ = writeFileAtomic(filepath.Join(dir, "port"), []byte(strconv.Itoa(port)+"\n"), 0644, -1, -1)
+}
+
+var dsmAuth = struct {
+	sync.Mutex
+	ok map[string]time.Time
+}{ok: map[string]time.Time{}}
+
+// dsmAdmin asks DSM whether the session behind this cookie and token belongs
+// to an administrator.
+func dsmAdmin(cookie, token, remote, server string) bool {
+	k := cookie + "|" + token
+	dsmAuth.Lock()
+	if exp, ok := dsmAuth.ok[k]; ok && time.Now().Before(exp) {
+		dsmAuth.Unlock()
+		return true
+	}
+	dsmAuth.Unlock()
+	cmd := exec.Command("/usr/syno/synoman/webman/modules/authenticate.cgi")
+	cmd.Env = []string{
+		"HTTP_COOKIE=" + cookie,
+		"HTTP_X_SYNO_TOKEN=" + token,
+		"QUERY_STRING=SynoToken=" + token,
+		"REMOTE_ADDR=" + remote,
+		"SERVER_ADDR=" + server,
+		"REQUEST_METHOD=GET",
+		"GATEWAY_INTERFACE=CGI/1.1",
+		"PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	user := strings.TrimSpace(string(out))
+	if user == "" || strings.ContainsAny(user, " \n:") {
+		return false
+	}
+	b, _ := os.ReadFile("/etc/group")
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Split(line, ":")
+		if len(f) >= 4 && f[0] == "administrators" {
+			for _, m := range strings.Split(f[3], ",") {
+				if m == user {
+					dsmAuth.Lock()
+					dsmAuth.ok[k] = time.Now().Add(time.Minute)
+					dsmAuth.Unlock()
+					return true
+				}
+			}
+		}
+	}
+	log.Printf("settings window: %s isn't a DSM administrator", user)
+	return false
 }
