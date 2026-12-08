@@ -12,7 +12,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -118,12 +120,29 @@ var auths = &authCache{ok: map[string]time.Time{}}
 func (d *daemon) allowed(r *http.Request) bool {
 	// The DSM settings window, through index.cgi on this machine: check the
 	// DSM session it forwards.
-	if c := r.Header.Get("X-Dsm-Cookie"); c != "" {
+	if c := r.Header.Get("X-Dsm-Cookie"); c != "" || r.Header.Get("X-Dsm-User") != "" {
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 			return false
 		}
-		return dsmAdmin(c, r.Header.Get("X-Dsm-Token"), r.Header.Get("X-Dsm-Remote"), r.Header.Get("X-Dsm-Server"))
+		// index.cgi ran DSM's own sign-in check inside the page request and
+		// proves it with the key only it and this helper can read.
+		if u, k := r.Header.Get("X-Dsm-User"), r.Header.Get("X-Dsm-Key"); u != "" && k != "" && k == cgiKey() {
+			if isDSMAdmin(u) {
+				return true
+			}
+			authLog("settings window: " + u + " isn't in DSM's administrators group")
+			return false
+		}
+		if dsmAdmin(c, r.Header.Get("X-Dsm-Token"), r.Header.Get("X-Dsm-Remote"), r.Header.Get("X-Dsm-Server")) {
+			return true
+		}
+		why := r.Header.Get("X-Dsm-Why")
+		if why == "" {
+			why = "DSM didn't confirm the sign-in"
+		}
+		authLog("settings window refused: " + why)
+		return false
 	}
 	h := r.Header.Get("Authorization")
 	auths.mu.Lock()
@@ -268,7 +287,11 @@ func (d *daemon) routes() http.Handler {
 				return
 			}
 			if !d.allowed(r) {
-				reply(w, 401, map[string]string{"error": "Transmission didn't accept this login"})
+				msg := "Transmission didn't accept this login"
+				if r.Header.Get("X-Dsm-Cookie") != "" || r.Header.Get("X-Dsm-User") != "" {
+					msg = dsmRefusal(r)
+				}
+				reply(w, 401, map[string]string{"error": msg})
 				return
 			}
 			h(w, r)
@@ -479,20 +502,99 @@ func dsmAdmin(cookie, token, remote, server string) bool {
 	if user == "" || strings.ContainsAny(user, " \n:") {
 		return false
 	}
+	if isDSMAdmin(user) {
+		dsmAuth.Lock()
+		dsmAuth.ok[k] = time.Now().Add(10 * time.Minute)
+		dsmAuth.Unlock()
+		return true
+	}
+	authLog("settings window: " + user + " isn't in DSM's administrators group")
+	return false
+}
+
+// dsmRefusal explains a refused settings-window request in plain words.
+func dsmRefusal(r *http.Request) string {
+	if u := r.Header.Get("X-Dsm-User"); u != "" && r.Header.Get("X-Dsm-Key") == cgiKey() && cgiKey() != "" {
+		return "DSM says you're signed in as " + u + ", who isn't in the administrators group."
+	}
+	if why := r.Header.Get("X-Dsm-Why"); why != "" {
+		return "Couldn't confirm your DSM administrator sign-in: " + why + ". Close this window and open it again from the main menu."
+	}
+	return "Couldn't confirm your DSM administrator sign-in. Close this window and open it again from the main menu."
+}
+
+// isDSMAdmin: is the DSM user in the administrators group?
+func isDSMAdmin(user string) bool {
+	if user == "" || strings.ContainsAny(user, " \n:,") {
+		return false
+	}
+	if user == "root" {
+		return true
+	}
 	b, _ := os.ReadFile("/etc/group")
 	for _, line := range strings.Split(string(b), "\n") {
 		f := strings.Split(line, ":")
 		if len(f) >= 4 && f[0] == "administrators" {
 			for _, m := range strings.Split(f[3], ",") {
-				if m == user {
-					dsmAuth.Lock()
-					dsmAuth.ok[k] = time.Now().Add(time.Minute)
-					dsmAuth.Unlock()
+				if strings.EqualFold(strings.TrimSpace(m), user) {
 					return true
 				}
 			}
 		}
 	}
-	log.Printf("settings window: %s isn't a DSM administrator", user)
+	// Directory (LDAP/AD) users and other setups /etc/group doesn't list
+	if out, err := exec.Command("id", "-Gn", user).Output(); err == nil {
+		for _, g := range strings.Fields(string(out)) {
+			if g == "administrators" {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+var authLogged sync.Map
+
+// authLog writes each refusal reason to the log at most every 10 minutes.
+func authLog(msg string) {
+	if t, ok := authLogged.Load(msg); ok && time.Since(t.(time.Time)) < 10*time.Minute {
+		return
+	}
+	authLogged.Store(msg, time.Now())
+	log.Print(msg)
+}
+
+// cgiKey is shared with index.cgi through a file only the package user and
+// root can read; the CGI sends it with the DSM user it signed in.
+var cgiKeyVal struct {
+	sync.Mutex
+	v string
+}
+
+func cgiKey() string {
+	cgiKeyVal.Lock()
+	defer cgiKeyVal.Unlock()
+	return cgiKeyVal.v
+}
+
+func writeCGIKey() {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return
+	}
+	k := hex.EncodeToString(b)
+	p := filepath.Join(varDir, "cgi.key")
+	if err := os.WriteFile(p+".tmp", []byte(k+"\n"), 0600); err != nil {
+		return
+	}
+	if fi, err := os.Stat(varDir); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_ = os.Chown(p+".tmp", int(st.Uid), int(st.Gid))
+		}
+	}
+	if os.Rename(p+".tmp", p) == nil {
+		cgiKeyVal.Lock()
+		cgiKeyVal.v = k
+		cgiKeyVal.Unlock()
+	}
 }

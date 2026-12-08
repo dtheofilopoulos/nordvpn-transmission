@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.10
+- Fix: the settings window could say you weren't signed in as an administrator when you were. It now checks your DSM sign-in the way DSM's own apps do
+- If access is still refused, the window and the log say why
+
 ## 1.2.9
 - After an update the VPN comes back on by itself if it was on before (an upgrade used to leave it switched off)
 - The helper switches to a new version only once it's fully installed and runs

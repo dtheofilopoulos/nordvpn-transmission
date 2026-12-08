@@ -1027,6 +1027,7 @@ func runDaemon() error {
 	log.Printf("nordvpnd %s started", version)
 	d := &daemon{wake: make(chan struct{}, 1)}
 	writePortFile(apiPort(mustConfig()))
+	writeCGIKey()
 	if cfg, err := loadConfig(); err == nil || os.IsNotExist(err) {
 		go d.serveAPI(apiPort(cfg))
 	}

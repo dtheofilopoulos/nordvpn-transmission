@@ -199,7 +199,7 @@ async function api(path, body) {
     status = j.status; j = j.body || {};
   }
   j = j || {};
-  if (status === 401) throw new Error("Sign in to DSM as an administrator to use these settings.");
+  if (status === 401) throw new Error(j.error || "Sign in to DSM as an administrator to use these settings.");
   if (status < 200 || status >= 300) throw new Error(j.error === "helper_down" ? HELPER_DOWN : (j.error || ("HTTP " + status)));
   return j;
 }
