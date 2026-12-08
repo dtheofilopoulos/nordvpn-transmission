@@ -13,7 +13,7 @@
 * **P2P servers only**, in the country you choose or the fastest near you. A server that stops answering is replaced automatically.
 * **Kill switch.** Whenever the VPN is down, Transmission's traffic is blocked instead of leaking out of your normal connection.
 * **Settings panel** in the DSM main menu, and status and controls in [Transmissionic](https://github.com/dtheofilopoulos/Transmissionic).
-* **Updates through Package Center.**
+* **Updates itself.** The helper checks for new versions every few hours and installs them, without dropping the VPN. You can turn this off in the settings panel; Package Center also lists updates when it notices them.
 
 Made for the DS720+ and other Intel/AMD (x86_64) models on DSM 7.
 

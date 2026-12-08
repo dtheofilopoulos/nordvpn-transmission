@@ -164,6 +164,19 @@
   </section>
 
   <section>
+    <h2>Updates</h2>
+    <div class="row">
+      <div class="label">Install updates automatically<small id="updState">–</small></div>
+      <label class="switch"><input type="checkbox" id="autoUpdate"><span></span></label>
+    </div>
+    <div class="row">
+      <div class="label">Version</div>
+      <span class="value" id="verValue">–</span>
+      <button class="ghost" id="checkUpdate">Check now</button>
+    </div>
+  </section>
+
+  <section>
     <h2>Log</h2>
     <pre id="log">…</pre>
   </section>
@@ -236,6 +249,16 @@ function render(s) {
   else { badge.hidden = true; }
   $("tokenState").textContent = s.account ? "Access token ending in " + s.account.replace("…", "") : "No access token yet";
   if (rejected && $("tokenEdit").hidden) $("tokenEdit").hidden = false;
+  // Updates
+  const u = s.update || {};
+  if (!busy) $("autoUpdate").checked = u.auto !== false;
+  $("verValue").textContent = s.version || "–";
+  const newer = !!u.available;
+  $("updState").textContent = u.installing ? "Installing " + u.latest + "…"
+    : u.error ? "Last check failed: " + u.error
+    : newer ? (u.auto !== false ? "Version " + u.latest + " installs shortly." : "Version " + u.latest + " is available. Check now installs it.")
+    : u.checked ? "Up to date. Checks every few hours."
+    : "Checks for new versions every few hours.";
 }
 async function refresh() {
   try { render(await api("vpn/status")); $("down").hidden = true; }
@@ -254,6 +277,8 @@ async function act(fn, ok) {
 }
 $("enabled").onchange = (e) => act(() => api("vpn/state", { enabled: e.target.checked }), e.target.checked ? "Connecting…" : "VPN off");
 $("country").onchange = (e) => act(() => api("vpn/country", { country: e.target.value }), "Switching country…");
+$("autoUpdate").onchange = (e) => act(() => api("vpn/settings", { auto_update: e.target.checked }), e.target.checked ? "Automatic updates on" : "Automatic updates off");
+$("checkUpdate").onclick = () => act(() => api("vpn/update", {}), "Checking for updates…");
 $("reconnect").onclick = () => act(() => api("vpn/reconnect", {}), "Switching server…");
 function editor(id, open) {
   $(id + "Edit").hidden = !open;

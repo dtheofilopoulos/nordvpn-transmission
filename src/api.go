@@ -281,6 +281,7 @@ func (d *daemon) routes() http.Handler {
 		d.mu.Lock()
 		s := d.snap
 		d.mu.Unlock()
+		s.Update = updateStatus()
 		reply(w, 200, s)
 	}))
 	mux.HandleFunc("/vpn/countries", guard("GET", func(w http.ResponseWriter, r *http.Request) {
@@ -332,8 +333,9 @@ func (d *daemon) routes() http.Handler {
 	}))
 	mux.HandleFunc("/vpn/settings", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Token   *string `json:"token"`
-			APIPort *int    `json:"api_port"`
+			Token      *string `json:"token"`
+			APIPort    *int    `json:"api_port"`
+			AutoUpdate *bool   `json:"auto_update"`
 		}
 		if err := body(r, &in); err != nil {
 			reply(w, 400, map[string]string{"error": "bad request"})
@@ -355,6 +357,9 @@ func (d *daemon) routes() http.Handler {
 				m["api_port"] = *in.APIPort
 				newPort = *in.APIPort
 			}
+			if in.AutoUpdate != nil {
+				m["auto_update"] = *in.AutoUpdate
+			}
 			return nil
 		})
 		if err != nil {
@@ -366,12 +371,22 @@ func (d *daemon) routes() http.Handler {
 			d.reconnect.Store(true)
 			log.Printf("access token replaced")
 		}
+		if in.AutoUpdate != nil {
+			log.Printf("automatic updates %s", map[bool]string{true: "on", false: "off"}[*in.AutoUpdate])
+			if *in.AutoUpdate {
+				checkUpdateSoon()
+			}
+		}
 		reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
 		if newPort > 0 {
 			writePortFile(newPort)
 			go func() { time.Sleep(500 * time.Millisecond); d.serveAPI(newPort) }()
 		}
 		d.kick()
+	}))
+	mux.HandleFunc("/vpn/update", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		checkUpdateSoon()
+		reply(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("/vpn/log", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := os.ReadFile(logPath)
