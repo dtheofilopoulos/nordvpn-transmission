@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.6
+- Transmission's port forwarding setting is left as you set it (it was switched off while the VPN was on); older versions' change is undone when the VPN is turned off
+- A new country no longer marks the current server as unreachable; only Switch server does
+
 ## 1.2.5
 - Fetches NordVPN's country list at start and daily, so the country picker in Transmissionic is filled straight away
 

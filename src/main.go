@@ -706,7 +706,12 @@ func str(v any) string {
 	return fmt.Sprint(v)
 }
 
-var managed = []string{"bind-address-ipv4", "bind-address-ipv6", "port-forwarding-enabled"}
+// Settings the helper changes while the VPN is on, and puts back afterwards.
+var managed = []string{"bind-address-ipv4", "bind-address-ipv6"}
+
+// Older versions also switched port forwarding off; a backup made by one of
+// them still holds the original value, which is put back as well.
+var legacyManaged = []string{"port-forwarding-enabled"}
 
 // restart stops Transmission so it saves its settings, lets edit change the
 // file, and starts it again.
@@ -798,7 +803,8 @@ func bindTransmission(t *Transmission) error {
 		}
 		s.m["bind-address-ipv4"] = tunAddr
 		s.m["bind-address-ipv6"] = "::1" // no IPv6 around the tunnel
-		s.m["port-forwarding-enabled"] = false
+		// Port forwarding is left as the user set it: through the VPN it
+		// simply has no effect.
 		return s.write(path)
 	})
 }
@@ -824,6 +830,11 @@ func restoreTransmission(t *Transmission) error {
 				s.m[k] = v
 			} else {
 				delete(s.m, k)
+			}
+		}
+		for _, k := range legacyManaged {
+			if v, ok := bk[k]; ok {
+				s.m[k] = v
 			}
 		}
 		return s.write(path)
@@ -854,7 +865,8 @@ type daemon struct {
 	snap       Status
 	tr         *Transmission
 	wake       chan struct{}
-	reconnect  atomic.Bool
+	reconnect  atomic.Bool // move to another server
+	avoidCur   atomic.Bool // ...and avoid the current one for a while (Switch server)
 	lastErr    string
 	tun        Tunnel
 	lastBind   time.Time
@@ -880,7 +892,11 @@ func (d *daemon) step() {
 		if d.tun.bad == nil {
 			d.tun.bad = map[string]time.Time{}
 		}
-		d.tun.bad[d.tun.server.Hostname] = time.Now()
+		// Only "Switch server" skips the current server; a new country or
+		// account doesn't mean anything is wrong with it.
+		if d.avoidCur.Swap(false) {
+			d.tun.bad[d.tun.server.Hostname] = time.Now()
+		}
 		d.tun.server = nil
 		d.lastTry = time.Time{}
 		d.failStreak = 0

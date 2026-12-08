@@ -325,6 +325,7 @@ func (d *daemon) routes() http.Handler {
 		reply(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("/vpn/reconnect", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		d.avoidCur.Store(true)
 		d.reconnect.Store(true)
 		d.kick()
 		reply(w, 200, map[string]bool{"ok": true})
