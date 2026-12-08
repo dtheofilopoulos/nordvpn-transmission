@@ -1,2 +1,5 @@
 #!/bin/sh
+. "$(dirname "$0")/common"
+# Remember whether the VPN was on, so the new version picks up where this left off.
+cp -f "$VAR/state" "$VAR/state.upgrade" 2>/dev/null
 exit 0

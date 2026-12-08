@@ -1,5 +1,7 @@
 #!/bin/sh
 . "$(dirname "$0")/common"
+# An upgrade isn't a removal: keep the VPN setting (preupgrade saved it).
+[ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && exit 0
 # Ask the helper to give Transmission its own network settings back.
 echo off > "$VAR/state" 2>/dev/null
 if helper_running; then

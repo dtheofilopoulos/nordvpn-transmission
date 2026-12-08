@@ -1047,18 +1047,29 @@ func runDaemon() error {
 	defer tick.Stop()
 	exe := pkgDir + "/target/bin/nordvpnd"
 	exeStamp := fileStamp(exe)
+	var pendStamp string
+	var pendSince time.Time
 	for {
-		// Package Center installed a new version: switch to it in place.
-		// The kill switch rules stay; the new copy picks up from here.
+		// Package Center installed a new version: switch to it in place once
+		// the file has stopped changing and the new binary actually runs. The
+		// kill switch rules stay; the new copy reconnects if the VPN is on.
 		if st := fileStamp(exe); st != "" && exeStamp != "" && st != exeStamp && os.Getenv("NORDVPND_VARDIR") == "" {
-			log.Printf("new version installed; restarting")
-			if d.tun.dev != nil {
-				d.tun.dev.Close()
-			}
-			_ = lf.Close()
-			if err := syscall.Exec(exe, []string{exe, "run"}, os.Environ()); err != nil {
-				log.Printf("restart failed: %v", err)
-				return err
+			if st != pendStamp {
+				pendStamp, pendSince = st, time.Now()
+			} else if time.Since(pendSince) >= 10*time.Second {
+				if out, err := run(exe, "version"); err != nil {
+					log.Printf("new version doesn't run yet (%v); staying on %s", err, version)
+					pendSince = time.Now()
+				} else {
+					log.Printf("version %s installed; switching to it", out)
+					if d.tun.dev != nil {
+						d.tun.dev.Close()
+					}
+					_ = lf.Close()
+					err := syscall.Exec(exe, []string{exe, "run"}, os.Environ())
+					log.Printf("restart failed: %v", err)
+					return err
+				}
 			}
 		}
 		d.step()

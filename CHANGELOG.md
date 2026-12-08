@@ -1,7 +1,10 @@
 # Changelog
 
+## 1.2.9
+- After an update the VPN comes back on by itself if it was on before (an upgrade used to leave it switched off)
+- The helper switches to a new version only once it's fully installed and runs
+
 ## 1.2.8
-- Upgrades no longer turn the VPN off and on, so Transmission isn't restarted during an update
 - Removes the self-installer from 1.2.7: updates come through Package Center only
 
 ## 1.2.6

@@ -1,11 +1,10 @@
 #!/bin/sh
 . "$(dirname "$0")/common"
-# During an upgrade DSM stops the old version and starts the new one. Leave
-# the VPN as it is: the helper keeps the tunnel up and switches to the new
-# version by itself, so Transmission isn't restarted twice.
+# During an upgrade DSM stops the old version and starts the new one. Keep
+# the VPN setting: the helper switches to the new version, briefly drops the
+# tunnel (the kill switch holds) and reconnects if the VPN was on.
 if [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && { [ "$1" = start ] || [ "$1" = stop ]; }; then
-    log "Package $1 during upgrade; the VPN stays as it is"
-    [ "$1" = start ] && [ ! -f "$VAR/state" ] && echo on > "$VAR/state"
+    log "Package $1 during upgrade; the VPN setting is kept"
     exit 0
 fi
 case "$1" in

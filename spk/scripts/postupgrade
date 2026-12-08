@@ -1,2 +1,8 @@
 #!/bin/sh
+. "$(dirname "$0")/common"
+# Put the VPN back the way it was before the upgrade; the helper reconnects.
+if [ -f "$VAR/state.upgrade" ]; then
+    mv -f "$VAR/state.upgrade" "$VAR/state"
+    log "Upgrade done; VPN $(cat "$VAR/state")"
+fi
 exit 0
