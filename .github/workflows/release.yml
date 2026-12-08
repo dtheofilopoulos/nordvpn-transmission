@@ -45,9 +45,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           NOTES=$(awk '/^## /{n++} n==1' CHANGELOG.md | tail -n +2)
-          gh release create "${{ steps.build.outputs.tag }}" "${{ steps.build.outputs.spk }}" \
-            --title "NordVPN for Transmission ${{ steps.build.outputs.version }}" \
-            --notes "$NOTES" --latest
+          TAG="${{ steps.build.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-run of the same build: replace the package, keep the release
+            gh release upload "$TAG" "${{ steps.build.outputs.spk }}" --clobber
+          else
+            gh release create "$TAG" "${{ steps.build.outputs.spk }}" \
+              --title "NordVPN for Transmission ${{ steps.build.outputs.version }}" \
+              --notes "$NOTES" --latest
+          fi
           # Keep the three newest releases
           gh release list --limit 100 --json tagName --jq '.[3:][].tagName' | while read -r t; do
             gh release delete "$t" --yes --cleanup-tag
