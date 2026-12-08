@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.2.7
-- Installs its own updates: the helper checks for new versions every few hours, verifies the download and installs it, since Package Center often doesn't notice them. Turn it off under Updates in the settings panel
+## 1.2.8
 - Upgrades no longer turn the VPN off and on, so Transmission isn't restarted during an update
+- Removes the self-installer from 1.2.7: updates come through Package Center only
 
 ## 1.2.6
 - Transmission's port forwarding setting is left as you set it (it was switched off while the VPN was on); older versions' change is undone when the VPN is turned off

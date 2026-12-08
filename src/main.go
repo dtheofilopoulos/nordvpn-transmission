@@ -88,8 +88,6 @@ type Config struct {
 	SettingsPath string `json:"transmission_settings,omitempty"`
 	// Port of the small control service the Transmissionic web UI talks to.
 	APIPort int `json:"api_port,omitempty"`
-	// Install new versions of the package automatically (default on).
-	AutoUpdate *bool `json:"auto_update,omitempty"`
 }
 
 const defaultAPIPort = 9095
@@ -103,22 +101,21 @@ type TrStatus struct {
 }
 
 type Status struct {
-	Enabled      bool       `json:"enabled"`
-	Country      string     `json:"country"`
-	KillSwitch   bool       `json:"kill_switch"`
-	APIPort      int        `json:"api_port,omitempty"`
-	Account      string     `json:"account,omitempty"`
-	Connected    bool       `json:"connected"`
-	Server       string     `json:"server,omitempty"`
-	ServerCity   string     `json:"server_city,omitempty"`
-	HandshakeAgo int64      `json:"last_handshake_seconds,omitempty"`
-	ExitIP       string     `json:"exit_ip,omitempty"`
-	Protected    *bool      `json:"protected,omitempty"`
-	Transmission TrStatus   `json:"transmission"`
-	Error        string     `json:"error,omitempty"`
-	Version      string     `json:"version"`
-	Update       UpdateInfo `json:"update"`
-	Updated      time.Time  `json:"updated"`
+	Enabled      bool      `json:"enabled"`
+	Country      string    `json:"country"`
+	KillSwitch   bool      `json:"kill_switch"`
+	APIPort      int       `json:"api_port,omitempty"`
+	Account      string    `json:"account,omitempty"`
+	Connected    bool      `json:"connected"`
+	Server       string    `json:"server,omitempty"`
+	ServerCity   string    `json:"server_city,omitempty"`
+	HandshakeAgo int64     `json:"last_handshake_seconds,omitempty"`
+	ExitIP       string    `json:"exit_ip,omitempty"`
+	Protected    *bool     `json:"protected,omitempty"`
+	Transmission TrStatus  `json:"transmission"`
+	Error        string    `json:"error,omitempty"`
+	Version      string    `json:"version"`
+	Updated      time.Time `json:"updated"`
 }
 
 func loadConfig() (Config, error) {
@@ -145,7 +142,6 @@ func packageInstalled() bool {
 
 func writeStatus(s *Status) {
 	s.Version = version
-	s.Update = updateStatus()
 	s.Updated = time.Now().UTC()
 	b, _ := json.MarshalIndent(s, "", "  ")
 	for _, dir := range []string{rootDir, varDir} {
@@ -1036,7 +1032,6 @@ func runDaemon() error {
 	}
 	// Fetch NordVPN's country list early (it's large), so the web UI's
 	// country picker is filled straight away; refresh it daily.
-	go runUpdater()
 	go func() {
 		for {
 			if _, err := countries(); err != nil {
