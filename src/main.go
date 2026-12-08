@@ -1014,6 +1014,17 @@ func runDaemon() error {
 	if cfg, err := loadConfig(); err == nil || os.IsNotExist(err) {
 		go d.serveAPI(apiPort(cfg))
 	}
+	// Fetch NordVPN's country list early (it's large), so the web UI's
+	// country picker is filled straight away; refresh it daily.
+	go func() {
+		for {
+			if _, err := countries(); err != nil {
+				time.Sleep(5 * time.Minute)
+				continue
+			}
+			time.Sleep(24 * time.Hour)
+		}
+	}()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	tick := time.NewTicker(loopEvery)

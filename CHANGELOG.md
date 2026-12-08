@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.5
+- Fetches NordVPN's country list at start and daily, so the country picker in Transmissionic is filled straight away
+
 ## 1.2.4
 - Settings: the account row shows one clear state (Signed in, Checking, Token rejected) and the token ending; changing the token or port opens a small editor instead of an always-empty box
 
