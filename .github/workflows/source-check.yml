@@ -1,0 +1,61 @@
+name: Package Center source check
+
+# Hourly: if the live index.json is behind the newest release (a Pages deploy
+# that didn't go through), rebuild it from that release and republish.
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: source-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      stale: ${{ steps.cmp.outputs.stale }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cmp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          [ -n "$TAG" ] || { echo "stale=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          URL="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/index.json"
+          LIVE=$(curl -fsS "$URL?t=$(date +%s)" | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])' 2>/dev/null || true)
+          echo "Newest release ${TAG#v}, live source ${LIVE:-unreadable}"
+          if [ "v$LIVE" = "$TAG" ]; then echo "stale=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "stale=true" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          gh release download "$TAG" --pattern '*.spk' --dir out
+          python3 tools/make_index.py out/*.spk "$TAG"
+          cp site/icon.png site/icons/icon_1024.png 2>/dev/null || true
+      - if: steps.cmp.outputs.stale == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  republish:
+    needs: check
+    if: needs.check.outputs.stale == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/configure-pages@v5
+      - id: d1
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+      - if: steps.d1.outcome == 'failure'
+        run: sleep 90
+      - if: steps.d1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
