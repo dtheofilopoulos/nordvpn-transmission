@@ -182,7 +182,7 @@ const heartbeat = 10 * time.Minute
 // heartbeat otherwise.
 func writeStatus(s *Status) {
 	s.Version = version
-	s.Features = []string{"rss", "history", "notify", "webui-update"}
+	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts"}
 	s.Heartbeat = int(heartbeat / time.Second)
 	s.Updated = time.Now().UTC()
 	cmp := *s
@@ -1663,6 +1663,7 @@ func runDaemon() error {
 	// country picker is filled straight away; refresh it daily.
 	go d.watchDownloads()
 	go d.runRSS()
+	go d.runAutomation()
 	if os.Getenv("NORDVPND_VARDIR") == "" {
 		go watchSource()
 	}
@@ -1736,6 +1737,11 @@ func runDaemon() error {
 			d.hist.mu.Lock()
 			d.hist.save()
 			d.hist.mu.Unlock()
+			auto.mu.Lock()
+			if auto.loaded {
+				auto.saveUsage()
+			}
+			auto.mu.Unlock()
 			if d.tun.dev != nil {
 				d.tun.dev.Close()
 			}

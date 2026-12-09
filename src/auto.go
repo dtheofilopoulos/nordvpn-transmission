@@ -1,0 +1,731 @@
+package main
+
+// Automation that runs on the NAS, so it works with every browser closed:
+//
+//   - Sorting: a finished download with a label moves to that label's folder
+//     (Transmission moves it and keeps seeding from there), then Jellyfin is
+//     asked to rescan its libraries.
+//   - Streaming guard: while Jellyfin is playing something, Transmission
+//     switches to its slow speeds (or pauses), and goes back afterwards.
+//   - Cleanup: finished torrents are removed after a ratio or a number of days
+//     of seeding, per label, optionally with their files.
+//   - Usage: what Transmission downloaded and uploaded, per day.
+//
+// Settings are in varDir/automation.json; the Jellyfin and search keys in
+// rootDir, readable by root only. Everything talks to Transmission with the
+// login saved for RSS (if Transmission asks for one).
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type SortRule struct {
+	Label  string `json:"label"`
+	Folder string `json:"folder"`
+}
+
+type CleanRule struct {
+	Label      string  `json:"label"` // "" = any torrent
+	Ratio      float64 `json:"ratio"` // 0 = not a condition
+	Days       int     `json:"days"`  // days seeding; 0 = not a condition
+	DeleteData bool    `json:"delete_data"`
+}
+
+type AutoConfig struct {
+	SortOn     bool        `json:"sort_on"`
+	Sort       []SortRule  `json:"sort"`
+	JellyURL   string      `json:"jellyfin_url,omitempty"`
+	Rescan     bool        `json:"jellyfin_rescan"`
+	Guard      string      `json:"stream_guard,omitempty"` // "", "slow" or "pause"
+	CleanOn    bool        `json:"cleanup_on"`
+	Cleanup    []CleanRule `json:"cleanup"`
+	SearchKind string      `json:"search_kind,omitempty"` // "prowlarr" or "jackett"
+	SearchURL  string      `json:"search_url,omitempty"`
+}
+
+type autoSecrets struct {
+	JellyKey    string `json:"jellyfin_key,omitempty"`
+	SearchKey   string `json:"search_key,omitempty"`
+	ShortcutKey string `json:"shortcut_key,omitempty"`
+}
+
+// AutoEvent is one thing the automation did, for the activity list.
+type AutoEvent struct {
+	At   time.Time `json:"at"`
+	Kind string    `json:"kind"` // sort, cleanup, guard, error
+	Text string    `json:"text"`
+}
+
+type UsageDay struct {
+	Date string `json:"date"`
+	Down int64  `json:"down"`
+	Up   int64  `json:"up"`
+}
+
+type autoEngine struct {
+	mu      sync.Mutex
+	cfg     AutoConfig
+	sec     autoSecrets
+	loaded  bool
+	moved   map[string]int64 // torrent hash -> when it was sorted (never moved twice)
+	events  []AutoEvent
+	errText string // the last problem, shown in the settings
+
+	guardOn      bool  // our streaming guard is applied
+	guardTurtle  bool  // we switched slow speeds on (to switch them off again)
+	guardStopped []int // torrents we paused
+	lastPlay     time.Time
+	playing      string // what Jellyfin is playing, for the status
+
+	usage        map[string]*UsageDay
+	usageDown    int64 // Transmission's cumulative counters at the last sample
+	usageUp      int64
+	usageSaved   time.Time
+	usageSampled time.Time
+
+	lastClean  time.Time
+	rescanAt   time.Time // a Jellyfin rescan is due at this time
+	lastRescan time.Time
+}
+
+var auto = &autoEngine{}
+
+func autoPath() string      { return filepath.Join(varDir, "automation.json") }
+func autoSecPath() string   { return filepath.Join(rootDir, "automation-keys.json") }
+func autoStatePath() string { return filepath.Join(rootDir, "automation-state.json") }
+func usagePath() string     { return filepath.Join(rootDir, "usage.json") }
+
+func (e *autoEngine) load() {
+	if e.loaded {
+		return
+	}
+	e.loaded = true
+	e.moved, e.usage = map[string]int64{}, map[string]*UsageDay{}
+	if b, err := os.ReadFile(autoPath()); err == nil {
+		_ = json.Unmarshal(b, &e.cfg)
+	}
+	if b, err := os.ReadFile(autoSecPath()); err == nil {
+		_ = json.Unmarshal(b, &e.sec)
+	}
+	if b, err := os.ReadFile(autoStatePath()); err == nil {
+		var st struct {
+			Moved  map[string]int64 `json:"moved"`
+			Events []AutoEvent      `json:"events"`
+		}
+		if json.Unmarshal(b, &st) == nil {
+			if st.Moved != nil {
+				e.moved = st.Moved
+			}
+			e.events = st.Events
+		}
+	}
+	if b, err := os.ReadFile(usagePath()); err == nil {
+		var u struct {
+			Days []UsageDay `json:"days"`
+			Down int64      `json:"last_down"`
+			Up   int64      `json:"last_up"`
+		}
+		if json.Unmarshal(b, &u) == nil {
+			for i := range u.Days {
+				d := u.Days[i]
+				e.usage[d.Date] = &d
+			}
+			e.usageDown, e.usageUp = u.Down, u.Up
+		}
+	}
+}
+
+func (e *autoEngine) saveState() {
+	// Sorted torrents are remembered for a year (so a torrent moved back by
+	// hand isn't moved again), the activity list for its last 100 entries.
+	cut := time.Now().AddDate(-1, 0, 0).Unix()
+	for h, t := range e.moved {
+		if t < cut {
+			delete(e.moved, h)
+		}
+	}
+	if len(e.events) > 100 {
+		e.events = e.events[len(e.events)-100:]
+	}
+	b, _ := json.Marshal(map[string]any{"moved": e.moved, "events": e.events})
+	_ = os.MkdirAll(rootDir, 0700)
+	_ = writeFileAtomic(autoStatePath(), b, 0600, 0, 0)
+}
+
+func (e *autoEngine) saveUsage() {
+	days := make([]UsageDay, 0, len(e.usage))
+	cut := time.Now().AddDate(0, 0, -800).Format("2006-01-02")
+	for k, d := range e.usage {
+		if k < cut {
+			delete(e.usage, k)
+			continue
+		}
+		days = append(days, *d)
+	}
+	sort.Slice(days, func(i, j int) bool { return days[i].Date < days[j].Date })
+	b, _ := json.Marshal(map[string]any{"days": days, "last_down": e.usageDown, "last_up": e.usageUp})
+	_ = os.MkdirAll(rootDir, 0700)
+	_ = writeFileAtomic(usagePath(), b, 0600, 0, 0)
+	e.usageSaved = time.Now()
+}
+
+func (e *autoEngine) event(kind, text string) {
+	e.events = append(e.events, AutoEvent{At: time.Now().UTC().Truncate(time.Second), Kind: kind, Text: text})
+	log.Printf("automation: %s", text)
+}
+
+// --- Transmission ------------------------------------------------------------
+
+type trTorrent struct {
+	ID             int      `json:"id"`
+	Hash           string   `json:"hashString"`
+	Name           string   `json:"name"`
+	Labels         []string `json:"labels"`
+	PercentDone    float64  `json:"percentDone"`
+	LeftUntilDone  int64    `json:"leftUntilDone"`
+	DownloadDir    string   `json:"downloadDir"`
+	Status         int      `json:"status"`
+	UploadRatio    float64  `json:"uploadRatio"`
+	DoneDate       int64    `json:"doneDate"`
+	SecondsSeeding int64    `json:"secondsSeeding"`
+	RateDownload   int64    `json:"rateDownload"`
+	RateUpload     int64    `json:"rateUpload"`
+	Eta            int64    `json:"eta"`
+	SizeWhenDone   int64    `json:"sizeWhenDone"`
+}
+
+func (d *daemon) torrents(fields ...string) ([]trTorrent, error) {
+	if len(fields) == 0 {
+		fields = []string{"id", "hashString", "name", "labels", "percentDone", "leftUntilDone", "downloadDir", "status",
+			"uploadRatio", "doneDate", "secondsSeeding"}
+	}
+	out, err := d.rpcCall("torrent-get", map[string]any{"fields": fields}, transmissionLogin())
+	if err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(out["torrents"])
+	var list []trTorrent
+	err = json.Unmarshal(b, &list)
+	return list, err
+}
+
+// finished: downloaded completely and not being checked.
+func (t trTorrent) finished() bool {
+	return t.LeftUntilDone == 0 && t.PercentDone >= 1 && t.Status != 1 && t.Status != 2
+}
+
+func hasLabel(t trTorrent, label string) bool {
+	for _, l := range t.Labels {
+		if strings.EqualFold(l, label) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanDir(p string) string { return strings.TrimRight(filepath.Clean(p), "/") }
+
+// --- Jellyfin -------------------------------------------------------------------
+
+func (e *autoEngine) jellyfin(method, path string) ([]byte, error) {
+	if e.cfg.JellyURL == "" || e.sec.JellyKey == "" {
+		return nil, errors.New("Jellyfin isn't set up")
+	}
+	req, err := http.NewRequest(method, strings.TrimRight(e.cfg.JellyURL, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", `MediaBrowser Client="NordVPN Transmission", Device="NAS", DeviceId="nordvpnd", Version="1", Token="`+e.sec.JellyKey+`"`)
+	req.Header.Set("X-Emby-Token", e.sec.JellyKey)
+	c := &http.Client{Timeout: 15 * time.Second}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't reach Jellyfin: %v", err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	switch {
+	case resp.StatusCode == 401 || resp.StatusCode == 403:
+		return nil, errors.New("Jellyfin didn't accept the API key")
+	case resp.StatusCode/100 != 2:
+		return nil, fmt.Errorf("Jellyfin answered HTTP %d", resp.StatusCode)
+	}
+	return b, nil
+}
+
+// nowPlaying: what Jellyfin is playing (not paused), or "".
+func (e *autoEngine) nowPlaying() (string, error) {
+	b, err := e.jellyfin("GET", "/Sessions?activeWithinSeconds=120")
+	if err != nil {
+		return "", err
+	}
+	var sessions []struct {
+		UserName       string `json:"UserName"`
+		NowPlayingItem *struct {
+			Name       string `json:"Name"`
+			SeriesName string `json:"SeriesName"`
+		} `json:"NowPlayingItem"`
+		PlayState struct {
+			IsPaused bool `json:"IsPaused"`
+		} `json:"PlayState"`
+	}
+	if err := json.Unmarshal(b, &sessions); err != nil {
+		return "", errors.New("unexpected answer from Jellyfin")
+	}
+	for _, s := range sessions {
+		if s.NowPlayingItem != nil && !s.PlayState.IsPaused {
+			name := s.NowPlayingItem.Name
+			if s.NowPlayingItem.SeriesName != "" {
+				name = s.NowPlayingItem.SeriesName + " · " + name
+			}
+			if s.UserName != "" {
+				name += " (" + s.UserName + ")"
+			}
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+// --- the loop -----------------------------------------------------------------------
+
+func (d *daemon) runAutomation() {
+	time.Sleep(30 * time.Second)
+	tick := time.NewTicker(20 * time.Second)
+	defer tick.Stop()
+	for {
+		auto.round(d)
+		<-tick.C
+	}
+}
+
+func (e *autoEngine) round(d *daemon) {
+	e.mu.Lock()
+	e.load()
+	cfg := e.cfg
+	e.mu.Unlock()
+	if d.rpcURL() == "" {
+		return // Transmission isn't running
+	}
+	e.guard(d, cfg)
+	now := time.Now()
+	sortDue := cfg.SortOn && len(cfg.Sort) > 0
+	cleanDue := cfg.CleanOn && len(cfg.Cleanup) > 0 && now.Sub(e.lastClean) >= 10*time.Minute
+	if sortDue || cleanDue {
+		list, err := d.torrents()
+		e.mu.Lock()
+		if err != nil {
+			e.errText = err.Error()
+			e.mu.Unlock()
+		} else {
+			e.errText = ""
+			e.mu.Unlock()
+			if sortDue {
+				e.sortRound(d, cfg, list)
+			}
+			if cleanDue {
+				e.lastClean = now
+				e.cleanRound(d, cfg, list, false)
+			}
+		}
+	}
+	e.mu.Lock()
+	if !e.rescanAt.IsZero() && now.After(e.rescanAt) {
+		e.rescanAt = time.Time{}
+		snap := &autoEngine{cfg: e.cfg, sec: e.sec}
+		e.mu.Unlock()
+		if _, err := snap.jellyfin("POST", "/Library/Refresh"); err != nil {
+			e.mu.Lock()
+			e.event("error", "Jellyfin rescan: "+err.Error())
+		} else {
+			e.mu.Lock()
+			e.lastRescan = time.Now()
+			e.event("sort", "Jellyfin is rescanning its libraries")
+		}
+		e.saveState()
+	}
+	e.mu.Unlock()
+	e.usageRound(d)
+}
+
+func (e *autoEngine) sortRound(d *daemon, cfg AutoConfig, list []trTorrent) {
+	moved := 0
+	for _, t := range list {
+		if !t.finished() {
+			continue
+		}
+		e.mu.Lock()
+		_, done := e.moved[t.Hash]
+		e.mu.Unlock()
+		if done {
+			continue
+		}
+		for _, r := range cfg.Sort {
+			if !hasLabel(t, r.Label) {
+				continue
+			}
+			if cleanDir(t.DownloadDir) == cleanDir(r.Folder) {
+				break // already there
+			}
+			_, err := d.rpcCall("torrent-set-location", map[string]any{"ids": []int{t.ID}, "location": r.Folder, "move": true}, transmissionLogin())
+			e.mu.Lock()
+			if err != nil {
+				e.event("error", fmt.Sprintf("couldn't move %s: %v", t.Name, err))
+			} else {
+				e.moved[t.Hash] = time.Now().Unix()
+				e.event("sort", fmt.Sprintf("%s → %s", t.Name, r.Folder))
+				moved++
+				c, _ := loadConfig()
+				go logNotify(c, "download", "Moved to "+filepath.Base(cleanDir(r.Folder)), t.Name)
+			}
+			e.mu.Unlock()
+			break
+		}
+	}
+	if moved > 0 {
+		e.mu.Lock()
+		if cfg.Rescan && cfg.JellyURL != "" {
+			// After Transmission has had time to move the files.
+			e.rescanAt = time.Now().Add(2 * time.Minute)
+		}
+		e.saveState()
+		e.mu.Unlock()
+	}
+}
+
+// cleanRound removes (or, with preview, lists) torrents a rule says are done.
+func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, preview bool) []map[string]any {
+	var out []map[string]any
+	removed := 0
+	for _, t := range list {
+		if !t.finished() {
+			continue
+		}
+		for _, r := range cfg.Cleanup {
+			if r.Label != "" && !hasLabel(t, r.Label) {
+				continue
+			}
+			why := ""
+			days := float64(t.SecondsSeeding) / 86400
+			if r.Ratio > 0 && t.UploadRatio >= r.Ratio {
+				why = fmt.Sprintf("ratio %.2f", t.UploadRatio)
+			} else if r.Days > 0 && days >= float64(r.Days) {
+				why = fmt.Sprintf("%.0f days seeding", days)
+			}
+			if why == "" {
+				continue
+			}
+			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": r.DeleteData})
+			if !preview {
+				_, err := d.rpcCall("torrent-remove", map[string]any{"ids": []int{t.ID}, "delete-local-data": r.DeleteData}, transmissionLogin())
+				e.mu.Lock()
+				if err != nil {
+					e.event("error", fmt.Sprintf("couldn't remove %s: %v", t.Name, err))
+				} else {
+					what := "removed"
+					if r.DeleteData {
+						what = "removed with its files"
+					}
+					e.event("cleanup", fmt.Sprintf("%s %s (%s)", t.Name, what, why))
+					removed++
+				}
+				e.mu.Unlock()
+			}
+			break
+		}
+	}
+	if removed > 0 {
+		e.mu.Lock()
+		e.saveState()
+		e.mu.Unlock()
+		c, _ := loadConfig()
+		go logNotify(c, "download", "Cleanup", fmt.Sprintf("%d finished torrent(s) removed", removed))
+	}
+	return out
+}
+
+// guard slows or pauses Transmission while Jellyfin plays, and undoes
+// exactly what it did once playback has stopped for a minute and a half.
+func (e *autoEngine) guard(d *daemon, cfg AutoConfig) {
+	if cfg.Guard == "" || cfg.JellyURL == "" {
+		e.mu.Lock()
+		on := e.guardOn
+		e.mu.Unlock()
+		if on {
+			e.release(d)
+		}
+		return
+	}
+	e.mu.Lock()
+	snap := &autoEngine{cfg: e.cfg, sec: e.sec}
+	e.mu.Unlock()
+	playing, err := snap.nowPlaying() // network: not under the lock
+	e.mu.Lock()
+	if err != nil {
+		e.errText = err.Error()
+		e.mu.Unlock()
+		return
+	}
+	e.playing = playing
+	if playing != "" {
+		e.lastPlay = time.Now()
+	}
+	on := e.guardOn
+	e.mu.Unlock()
+	switch {
+	case playing != "" && !on:
+		e.apply(d, cfg.Guard, playing)
+	case playing == "" && on && time.Since(e.lastPlay) > 90*time.Second:
+		e.release(d)
+	}
+}
+
+func (e *autoEngine) apply(d *daemon, mode, playing string) {
+	login := transmissionLogin()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if mode == "pause" {
+		list, err := d.torrents("id", "status")
+		if err != nil {
+			e.errText = err.Error()
+			return
+		}
+		var ids []int
+		for _, t := range list {
+			if t.Status == 4 || t.Status == 6 || t.Status == 3 || t.Status == 5 { // downloading, seeding, queued
+				ids = append(ids, t.ID)
+			}
+		}
+		if len(ids) > 0 {
+			if _, err := d.rpcCall("torrent-stop", map[string]any{"ids": ids}, login); err != nil {
+				e.errText = err.Error()
+				return
+			}
+		}
+		e.guardStopped = ids
+		e.event("guard", fmt.Sprintf("Jellyfin is playing %s: %d torrent(s) paused", playing, len(ids)))
+	} else {
+		out, err := d.rpcCall("session-get", map[string]any{"fields": []string{"alt-speed-enabled"}}, login)
+		if err != nil {
+			e.errText = err.Error()
+			return
+		}
+		if on, _ := out["alt-speed-enabled"].(bool); !on {
+			if _, err := d.rpcCall("session-set", map[string]any{"alt-speed-enabled": true}, login); err != nil {
+				e.errText = err.Error()
+				return
+			}
+			e.guardTurtle = true
+		}
+		e.event("guard", "Jellyfin is playing "+playing+": slow speeds on")
+	}
+	e.guardOn = true
+	e.saveState()
+}
+
+func (e *autoEngine) release(d *daemon) {
+	login := transmissionLogin()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.guardStopped) > 0 {
+		if _, err := d.rpcCall("torrent-start", map[string]any{"ids": e.guardStopped}, login); err != nil {
+			e.errText = err.Error()
+			return
+		}
+		e.event("guard", fmt.Sprintf("Playback stopped: %d torrent(s) resumed", len(e.guardStopped)))
+	}
+	if e.guardTurtle {
+		if _, err := d.rpcCall("session-set", map[string]any{"alt-speed-enabled": false}, login); err != nil {
+			e.errText = err.Error()
+			return
+		}
+		e.event("guard", "Playback stopped: normal speeds again")
+	}
+	e.guardOn, e.guardTurtle, e.guardStopped, e.playing = false, false, nil, ""
+	e.saveState()
+}
+
+// usageRound adds what Transmission moved since the last sample to today,
+// every 10 minutes, and saves hourly (the file is on the volume).
+func (e *autoEngine) usageRound(d *daemon) {
+	e.mu.Lock()
+	due := e.usageSampled.IsZero() || time.Since(e.usageSampled) >= 10*time.Minute
+	e.mu.Unlock()
+	if !due {
+		return
+	}
+	out, err := d.rpcCall("session-stats", nil, transmissionLogin())
+	if err != nil {
+		return
+	}
+	cum, _ := out["cumulative-stats"].(map[string]any)
+	down, _ := cum["downloadedBytes"].(float64)
+	up, _ := cum["uploadedBytes"].(float64)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	dd, du := int64(down)-e.usageDown, int64(up)-e.usageUp
+	if e.usageDown == 0 && e.usageUp == 0 {
+		dd, du = 0, 0 // first sample: only the starting point
+	}
+	if dd < 0 || du < 0 { // Transmission's statistics were reset
+		dd, du = 0, 0
+	}
+	e.usageDown, e.usageUp = int64(down), int64(up)
+	e.usageSampled = time.Now()
+	k := time.Now().Format("2006-01-02")
+	day := e.usage[k]
+	if day == nil {
+		day = &UsageDay{Date: k}
+		e.usage[k] = day
+	}
+	day.Down += dd
+	day.Up += du
+	if e.usageSaved.IsZero() || time.Since(e.usageSaved) >= time.Hour {
+		e.saveUsage()
+	}
+}
+
+// Usage returns the last n days (oldest first), with empty days filled in.
+func (e *autoEngine) Usage(n int) []UsageDay {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	out := make([]UsageDay, 0, n)
+	for i := n - 1; i >= 0; i-- {
+		k := time.Now().AddDate(0, 0, -i).Format("2006-01-02")
+		if d := e.usage[k]; d != nil {
+			out = append(out, *d)
+		} else {
+			out = append(out, UsageDay{Date: k})
+		}
+	}
+	return out
+}
+
+// --- settings ------------------------------------------------------------------------
+
+func validAuto(c *AutoConfig) error {
+	for i := range c.Sort {
+		r := &c.Sort[i]
+		r.Label, r.Folder = strings.TrimSpace(r.Label), strings.TrimSpace(r.Folder)
+		if r.Label == "" || !strings.HasPrefix(r.Folder, "/") {
+			return errors.New("each sorting rule needs a label and a full folder path, like /volume1/video/Movies")
+		}
+	}
+	for i := range c.Cleanup {
+		r := &c.Cleanup[i]
+		r.Label = strings.TrimSpace(r.Label)
+		if r.Ratio <= 0 && r.Days <= 0 {
+			return errors.New("each cleanup rule needs a ratio or a number of days")
+		}
+		if r.Ratio < 0 || r.Ratio > 1000 || r.Days < 0 || r.Days > 3650 {
+			return errors.New("a cleanup rule's ratio or days is out of range")
+		}
+	}
+	for _, u := range []*string{&c.JellyURL, &c.SearchURL} {
+		*u = strings.TrimRight(strings.TrimSpace(*u), "/")
+		if *u == "" {
+			continue
+		}
+		p, err := url.Parse(*u)
+		if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
+			return fmt.Errorf("%q: use the full address, like http://10.27.27.100:8096", *u)
+		}
+	}
+	if c.Guard != "" && c.Guard != "slow" && c.Guard != "pause" {
+		return errors.New("stream guard must be slow or pause")
+	}
+	if c.SearchKind != "" && c.SearchKind != "prowlarr" && c.SearchKind != "jackett" {
+		return errors.New("search must be Prowlarr or Jackett")
+	}
+	return nil
+}
+
+func (e *autoEngine) setConfig(c AutoConfig, jellyKey, searchKey *string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	b, _ := json.MarshalIndent(c, "", "  ")
+	uid, gid := varOwner()
+	if err := writeFileAtomic(autoPath(), append(b, '\n'), 0600, uid, gid); err != nil {
+		return err
+	}
+	e.cfg = c
+	if jellyKey != nil || searchKey != nil {
+		if jellyKey != nil {
+			e.sec.JellyKey = strings.TrimSpace(*jellyKey)
+		}
+		if searchKey != nil {
+			e.sec.SearchKey = strings.TrimSpace(*searchKey)
+		}
+		if err := e.saveSecrets(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *autoEngine) saveSecrets() error {
+	b, _ := json.Marshal(e.sec)
+	_ = os.MkdirAll(rootDir, 0700)
+	return writeFileAtomic(autoSecPath(), b, 0600, 0, 0)
+}
+
+type autoView struct {
+	Config      AutoConfig  `json:"config"`
+	JellyKey    bool        `json:"jellyfin_key"`
+	SearchKey   bool        `json:"search_key"`
+	Login       bool        `json:"login"`
+	Events      []AutoEvent `json:"events"`
+	Error       string      `json:"error,omitempty"`
+	Playing     string      `json:"playing,omitempty"`
+	GuardActive bool        `json:"guard_active"`
+}
+
+func (e *autoEngine) view() autoView {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	ev := append([]AutoEvent{}, e.events...)
+	if len(ev) > 30 {
+		ev = ev[len(ev)-30:]
+	}
+	// newest first
+	for i, j := 0, len(ev)-1; i < j; i, j = i+1, j-1 {
+		ev[i], ev[j] = ev[j], ev[i]
+	}
+	return autoView{Config: e.cfg, JellyKey: e.sec.JellyKey != "", SearchKey: e.sec.SearchKey != "", Login: transmissionLogin() != "",
+		Events: ev, Error: e.errText, Playing: e.playing, GuardActive: e.guardOn}
+}
+
+// testJellyfin checks the address and key, and says what's playing.
+func (e *autoEngine) testJellyfin(u, key string) (string, error) {
+	t := &autoEngine{cfg: AutoConfig{JellyURL: strings.TrimRight(strings.TrimSpace(u), "/")}, sec: autoSecrets{JellyKey: strings.TrimSpace(key)}}
+	if key == "" {
+		e.mu.Lock()
+		t.sec.JellyKey = e.sec.JellyKey
+		e.mu.Unlock()
+	}
+	b, err := t.jellyfin("GET", "/System/Info")
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		ServerName string `json:"ServerName"`
+		Version    string `json:"Version"`
+	}
+	_ = json.Unmarshal(b, &info)
+	return strings.TrimSpace(info.ServerName + " " + info.Version), nil
+}

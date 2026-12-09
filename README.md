@@ -17,6 +17,9 @@
 * **Notifications** when the VPN drops or comes back, when a download finishes and when RSS adds something: on the DSM desktop and by email, which can go to your phone through Pushover.
 * **RSS automation.** Feeds are checked on the NAS and matching new items are added to Transmission, set up from Transmissionic with a live preview.
 * **One-click web UI updates.** Transmissionic's Update now installs a new version on the NAS for you.
+* **Made for Jellyfin.** Finished downloads move to a folder by label and Jellyfin rescans; while it plays something, Transmission slows down or pauses.
+* **Cleanup rules, search, usage.** Remove torrents after a ratio or days seeding; search Prowlarr or Jackett; see daily and monthly totals.
+* **Siri and widgets.** Ask Siri for the status, pause or resume everything, flip the VPN; a widget page shows speeds and downloads.
 * **Protected means protected.** The status only says so when Transmission's own sockets are on the VPN, checked socket by socket, not just when the tunnel is up.
 * **Settings panel** in the DSM main menu, and status and controls in [Transmissionic](https://github.com/dtheofilopoulos/Transmissionic).
 * **Updates through Package Center**, without losing the VPN setting.

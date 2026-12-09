@@ -340,7 +340,7 @@ func (d *daemon) rpcCall(method string, args any, auth string) (map[string]any, 
 			sid = resp.Header.Get("X-Transmission-Session-Id")
 			continue
 		case 401:
-			return nil, errors.New("Transmission didn't accept the login saved for RSS; enter it again")
+			return nil, errors.New("Transmission didn't accept the login saved on the NAS; enter it again (RSS feeds → Transmission login)")
 		case 200:
 			var out struct {
 				Result    string         `json:"result"`

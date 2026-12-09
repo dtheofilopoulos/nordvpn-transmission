@@ -475,14 +475,16 @@ func portOf(a net.Addr) string {
 	return p
 }
 
+// reply sends JSON.
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
 func (d *daemon) routes() http.Handler {
 	mux := http.NewServeMux()
-	reply := func(w http.ResponseWriter, code int, v any) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(v)
-	}
 	guard := func(method string, h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			// Only pages from this NAS may use the service from a browser:
@@ -815,6 +817,7 @@ func (d *daemon) routes() http.Handler {
 		log.Printf("web UI asked for a Transmissionic update")
 		reply(w, 202, map[string]bool{"ok": true})
 	}))
+	d.autoRoutes(mux, guard)
 	mux.HandleFunc("/vpn/log", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := os.ReadFile(logPath)
 		lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")

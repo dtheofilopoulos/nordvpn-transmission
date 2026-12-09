@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.0
+- Sorting for Jellyfin: a finished download with a label moves to that label's folder (Transmission keeps seeding it from there), then Jellyfin rescans its libraries
+- While Jellyfin is playing, Transmission switches to its slow speeds or pauses, and goes back 90 seconds after playback stops
+- Cleanup rules: finished torrents are removed after a ratio or a number of days seeding, per label, optionally with their files; a preview shows what a rule would remove
+- Search Prowlarr or Jackett from Transmissionic and add results with a tap
+- Usage history: what Transmission downloaded and uploaded per day and per month
+- Siri Shortcuts: status (read out by Siri), pause and resume all, slow speeds, VPN on and off, and adding a torrent from the share sheet
+- A widget page with speeds, the VPN and active downloads, for widget apps
+- Jellyfin and search API keys are kept where only root can read them; Shortcuts and the widget use their own key, which can be replaced at any time
+
 ## 2.0.3
 - Lets the NAS's disks sleep: status files are written when something changes and otherwise every 10 minutes (was every minute), the 7-day history every 15 minutes, and RSS files only when a feed has something new
 - Much less work in the background: the tunnel's routing and firewall are checked in full once a minute (or straight away when something looks wrong), with quick in-process checks in between; Transmission's process is remembered instead of looked for among all processes every 5 seconds. About 70 commands a minute became about 15
