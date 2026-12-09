@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+- Fix: DNS and other traffic from Transmission's user weren't sent through the VPN on DSM: its iptables has no CONNMARK. The rules no longer need it
+- If DSM's firewall can't do it after all, the panel says which feature is missing in a short line (details in the log), and it's retried every 10 minutes instead of every few seconds
+- Settings panel: a long status no longer squeezes its row's title into one word per line, and short values no longer break mid-word on phones
+
 ## 2.0.0
 - RSS automation: the NAS reads your feeds and adds new items that match to Transmission, with or without a browser open. Each feed has words (or a regular expression) to look for and to skip, its own download folder and how often to check; what a feed lists when you add it counts as already seen. Set up in Transmissionic, with a live preview of what would download
 - Notifications when the VPN is lost (after a minute and a half) and when it's back, when a download finishes and when RSS adds something: on the DSM desktop, and by email. For your phone, use your Pushover email address; Pushover shows the subject as the title. The mail password is kept where only root can read it

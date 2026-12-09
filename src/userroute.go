@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -40,6 +41,10 @@ type userRoute struct {
 	uid     int    // applied for this user; -1 when off
 	why     string // why it's off, for the status
 	checked bool
+	// A failed attempt for this user, retried every 10 minutes (not every
+	// few seconds, which would fill the log).
+	failedUID int
+	failedAt  time.Time
 }
 
 // procUID returns the real user id a process runs as.
@@ -65,18 +70,19 @@ func userRules(uid int) []fwCmd {
 	u := strconv.Itoa(uid)
 	var r []fwCmd
 	add := func(args ...string) { r = append(r, fwCmd{ipt, args}) }
-	// mangle: mark new outgoing connections of the user (DNS always, so it
-	// follows its redirect into the tunnel), remember the mark per connection.
-	add("-t", "mangle", "-A", userCh, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "CONNMARK", "--restore-mark")
-	add("-t", "mangle", "-A", userCh, "-m", "mark", "--mark", fwMark, "-j", "RETURN")
+	// mangle: mark the user's packets for the tunnel: DNS always (it follows
+	// its redirect to NordVPN), everything else unless it's for the home
+	// network. Every packet is marked, not just a connection's first: the
+	// owner match sees them all, and DSM's iptables has no CONNMARK to
+	// remember a mark per connection.
 	add("-t", "mangle", "-A", userCh, "-s", tunAddr, "-j", "RETURN") // already on the tunnel
 	add("-t", "mangle", "-A", userCh, "-p", "udp", "--dport", "53", "-j", "MARK", "--set-mark", fwMark)
 	add("-t", "mangle", "-A", userCh, "-p", "tcp", "--dport", "53", "-j", "MARK", "--set-mark", fwMark)
+	add("-t", "mangle", "-A", userCh, "-m", "mark", "--mark", fwMark, "-j", "RETURN")
 	for _, n := range privateNets {
-		add("-t", "mangle", "-A", userCh, "-m", "mark", "!", "--mark", fwMark, "-d", n, "-j", "RETURN")
+		add("-t", "mangle", "-A", userCh, "-d", n, "-j", "RETURN")
 	}
-	add("-t", "mangle", "-A", userCh, "-m", "conntrack", "--ctstate", "NEW", "-j", "MARK", "--set-mark", fwMark)
-	add("-t", "mangle", "-A", userCh, "-j", "CONNMARK", "--save-mark")
+	add("-t", "mangle", "-A", userCh, "-j", "MARK", "--set-mark", fwMark)
 	add("-t", "mangle", "-A", "OUTPUT", "-m", "owner", "--uid-owner", u, "-j", userCh)
 	// nat: the user's DNS goes to NordVPN; marked packets leave as 10.5.0.2.
 	add("-t", "nat", "-A", userCh, "-p", "udp", "--dport", "53", "-j", "DNAT", "--to-destination", nordDNS[0])
@@ -158,6 +164,9 @@ func (u *userRoute) apply(uid int) {
 	if u.uid == uid && userRulesPresent(uid) {
 		return
 	}
+	if u.uid < 0 && u.failedUID == uid && !u.failedAt.IsZero() && time.Since(u.failedAt) < 10*time.Minute {
+		return
+	}
 	if which("iptables") == "iptables" {
 		u.uid, u.why, u.checked = -1, "the NAS has no iptables", true
 		return
@@ -193,12 +202,29 @@ func (u *userRoute) apply(uid int) {
 	}()
 	if err != nil {
 		removeUserRules()
-		u.uid, u.why, u.checked = -1, "the NAS's firewall can't do it ("+err.Error()+")", true
-		authLog("routing by user is off: " + u.why)
+		u.uid, u.why, u.checked = -1, firewallWhy(err.Error()), true
+		u.failedUID, u.failedAt = uid, time.Now()
+		authLog("routing by user is off: " + err.Error())
 		return
 	}
 	if u.uid != uid {
 		log.Printf("Transmission's user (uid %d) goes through the VPN, DNS included", uid)
 	}
 	u.uid, u.why, u.checked = uid, "", true
+	u.failedAt = time.Time{}
+}
+
+// firewallWhy turns an iptables error into a short reason for the panel;
+// the full error goes to the log.
+func firewallWhy(e string) string {
+	for _, m := range []struct{ key, name string }{
+		{"owner", "owner"}, {"--uid-owner", "owner"}, {"MARK", "MARK"}, {"mark", "mark"},
+		{"DNAT", "DNAT"}, {"SNAT", "SNAT"}, {"nat", "NAT"}, {"mangle", "mangle"},
+	} {
+		if strings.Contains(e, m.key) && (strings.Contains(e, "unknown") || strings.Contains(e, "No chain") ||
+			strings.Contains(e, "not found") || strings.Contains(e, "Couldn't load") || strings.Contains(e, "can't initialize")) {
+			return "DSM's firewall lacks the " + m.name + " feature this needs (details in the log)"
+		}
+	}
+	return "DSM's firewall refused a rule (details in the log)"
 }

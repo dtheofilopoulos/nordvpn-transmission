@@ -32,9 +32,11 @@
   .row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 8px 24px; }
   .row + .row, .edit + .row { border-top: 1px solid var(--line); }
   [hidden] { display: none !important; }
-  .row .label { flex: 1; min-width: 0; }
+  .row .label { flex: 1 1 auto; min-width: 40%; }
+  .row .value { flex: 0 1 auto; max-width: 60%; }
+  .row > button, .row > .switch, .row > select { flex: 0 0 auto; white-space: nowrap; }
   .row .label small { display: block; color: var(--muted); font-size: 13px; }
-  .row .value { color: var(--muted); text-align: right; font-size: 14px; overflow-wrap: anywhere; }
+  .row .value { color: var(--muted); text-align: right; font-size: 14px; overflow-wrap: break-word; }
   select, input[type=text], input[type=password], input[type=number], input[type=email] {
     height: 36px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text);
     font: inherit; font-size: 14px; padding: 0 12px; min-width: 0; }
@@ -143,7 +145,7 @@
       <div class="value" id="trBound">–</div>
     </div>
     <div class="row">
-      <div class="label">DNS and other traffic<small>Tracker lookups and anything else Transmission's user sends.</small></div>
+      <div class="label">DNS and other traffic<small id="userRouteNote">Tracker lookups and anything else Transmission's user sends.</small></div>
       <div class="value" id="userRoute">–</div>
     </div>
     <div class="row">
@@ -344,7 +346,11 @@ function render(s) {
     : (s.server_city ? s.server_city + " · " : "") + s.server;
   $("sourceRow").hidden = !s.source;
   if (s.source) { $("sourceValue").textContent = s.source; $("sourceValue").style.color = /^OK/.test(s.source) ? "" : "var(--warn)"; }
-  $("userRoute").textContent = !s.enabled ? "–" : s.user_route === "on" ? "Through the VPN" : s.user_route ? "Not covered: " + s.user_route : "–";
+  // The value stays short; a reason goes under the label, where it has room.
+  const urOff = s.enabled && s.user_route && s.user_route !== "on";
+  $("userRoute").textContent = !s.enabled ? "–" : s.user_route === "on" ? "Through the VPN" : urOff ? "Not covered" : "–";
+  $("userRoute").style.color = urOff ? "var(--warn)" : "";
+  $("userRouteNote").textContent = urOff ? s.user_route + "." : "Tracker lookups and anything else Transmission's user sends.";
   const n = s.notify || {};
   if (!busy) {
     $("nDSM").checked = !!n.dsm; $("nVPN").checked = !!n.vpn; $("nDownloads").checked = !!n.downloads;
