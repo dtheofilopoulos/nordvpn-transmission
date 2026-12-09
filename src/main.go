@@ -89,6 +89,11 @@ type Config struct {
 	SettingsPath string `json:"transmission_settings,omitempty"`
 	// Port of the small control service the Transmissionic web UI talks to.
 	APIPort int `json:"api_port,omitempty"`
+	// Notifications (default on), and where to email them (such as Pushover).
+	NotifyDSM       *bool `json:"notify_dsm,omitempty"`
+	NotifyVPN       *bool `json:"notify_vpn,omitempty"`
+	NotifyDownloads *bool `json:"notify_downloads,omitempty"`
+	MailConfig
 }
 
 const defaultAPIPort = 9095
@@ -110,22 +115,31 @@ type Status struct {
 	Connected  bool   `json:"connected"`
 	// Secure: connected AND Transmission's own sockets are all on the tunnel.
 	// This is what "Protected" means in the settings window and the web UI.
-	Secure       bool      `json:"secure"`
-	Server       string    `json:"server,omitempty"`
-	ServerCity   string    `json:"server_city,omitempty"`
-	HandshakeAgo int64     `json:"last_handshake_seconds,omitempty"`
+	Secure       bool   `json:"secure"`
+	Server       string `json:"server,omitempty"`
+	ServerCity   string `json:"server_city,omitempty"`
+	HandshakeAgo int64  `json:"last_handshake_seconds,omitempty"`
 	// This connection: since when, and what has gone through it.
 	ConnectedSince *time.Time `json:"connected_since,omitempty"`
 	RxBytes        int64      `json:"rx_bytes,omitempty"`
 	TxBytes        int64      `json:"tx_bytes,omitempty"`
 	// The server's country (two letters, from its name such as gr110).
 	ServerCountry string `json:"server_country,omitempty"`
-	ExitIP       string    `json:"exit_ip,omitempty"`
-	Protected    *bool     `json:"protected,omitempty"`
-	Transmission TrStatus  `json:"transmission"`
-	Error        string    `json:"error,omitempty"`
-	Version      string    `json:"version"`
-	Updated      time.Time `json:"updated"`
+	// Everything Transmission's user sends (DNS included) goes through the
+	// tunnel: "on", or why not.
+	UserRoute string `json:"user_route,omitempty"`
+	// Notification settings, for the settings window (not in vpn.json).
+	Notify *NotifyStatus `json:"notify,omitempty"`
+	// Package Center source as seen from the NAS.
+	Source       string   `json:"source,omitempty"`
+	ExitIP       string   `json:"exit_ip,omitempty"`
+	Protected    *bool    `json:"protected,omitempty"`
+	Transmission TrStatus `json:"transmission"`
+	Error        string   `json:"error,omitempty"`
+	Version      string   `json:"version"`
+	// What this helper offers beyond on/off and countries, for the web UI.
+	Features []string  `json:"features,omitempty"`
+	Updated  time.Time `json:"updated"`
 }
 
 func loadConfig() (Config, error) {
@@ -160,6 +174,7 @@ var lastStatus struct {
 // Not every 5 seconds: that would keep the NAS's disks from sleeping.
 func writeStatus(s *Status) {
 	s.Version = version
+	s.Features = []string{"rss", "history", "notify", "webui-update"}
 	s.Updated = time.Now().UTC()
 	cmp := *s
 	cmp.Updated = time.Time{}
@@ -313,6 +328,7 @@ type Server struct {
 	IP       string
 	PubKey   string
 	Load     int
+	ping     time.Duration // measured response time, 0 if not measured
 }
 
 func countryID(code string) (int, error) {
@@ -655,6 +671,7 @@ func (t *Tunnel) connect(cfg Config, abort func() bool) error {
 		t.bad = map[string]time.Time{}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Load < list[j].Load })
+	list = fastestFirst(list)
 	// Every recommended server was unreachable recently: try them all again
 	// rather than give up (the problem was probably on this side).
 	usable := 0
@@ -679,7 +696,11 @@ func (t *Tunnel) connect(cfg Config, abort func() bool) error {
 		}
 		for i := 0; i < 8 && !abort(); i++ {
 			if t.handshakeAge() >= 0 {
-				log.Printf("connected to %s (%s, load %d%%)", s.Hostname, s.City, s.Load)
+				if s.ping > 0 {
+					log.Printf("connected to %s (%s, load %d%%, %d ms)", s.Hostname, s.City, s.Load, s.ping.Milliseconds())
+				} else {
+					log.Printf("connected to %s (%s, load %d%%)", s.Hostname, s.City, s.Load)
+				}
 				return nil
 			}
 			time.Sleep(time.Second)
@@ -1212,6 +1233,11 @@ type daemon struct {
 	bindTries int
 	nextBind  time.Time
 
+	ur   userRoute // routing by Transmission's user
+	vw   vpnWatch  // VPN lost / back notifications
+	done doneWatch // finished downloads
+	hist history   // daily connection history
+
 	// While Package Center upgrades the package, its files (settings, state)
 	// briefly disappear. The last known values carry the helper through.
 	lastCfg   Config
@@ -1279,6 +1305,10 @@ func (d *daemon) step() {
 	cfg, on, cfgErr := d.wanted()
 	s.Enabled = on
 	s.Country = cfg.Country
+	s.Source = sourceStatus()
+	np := prefsOf(cfg)
+	s.Notify = &NotifyStatus{DSM: np.DSM, DSMAvailable: which("synodsmnotify") != "synodsmnotify", VPN: np.VPN, Downloads: np.Downloads,
+		MailTo: np.Mail.To, MailHost: np.Mail.Host, MailPort: np.Mail.Port, MailUser: np.Mail.User, MailFrom: np.Mail.From, MailPassword: mailPassword() != ""}
 	s.APIPort = apiPort(cfg)
 	s.Account = ""
 	if len(cfg.Token) >= 4 {
@@ -1334,6 +1364,8 @@ func (d *daemon) step() {
 			log.Printf("stopping the tunnel")
 			d.tun.down()
 		}
+		d.ur.apply(-1)
+		s.UserRoute = ""
 		s.Connected, s.Secure, s.Server, s.ServerCity, s.ExitIP, s.Protected, s.HandshakeAgo = false, false, "", "", "", nil, 0
 		s.ConnectedSince, s.RxBytes, s.TxBytes, s.ServerCountry = nil, 0, 0, ""
 		s.Error = d.bindErr
@@ -1395,6 +1427,18 @@ func (d *daemon) step() {
 		s.Transmission.Notice = "Transmission isn't running. It will be moved onto the VPN when it starts."
 	}
 
+	// 2b. Everything else Transmission's user sends (DNS lookups for
+	// trackers above all) through the tunnel as well.
+	if tr != nil && tr.SameNet {
+		if uid, err := procUID(tr.PID); err == nil {
+			d.ur.apply(uid)
+		}
+	}
+	s.UserRoute = "on"
+	if d.ur.uid < 0 {
+		s.UserRoute = d.ur.why
+	}
+
 	// 3. A live connection to a P2P server.
 	age := d.tun.handshakeAge()
 	// A healthy tunnel renews its handshake every two minutes (keepalives
@@ -1448,6 +1492,7 @@ func (d *daemon) step() {
 	}
 	s.HandshakeAgo = age
 	s.Secure = s.Connected && s.Transmission.Found && s.Transmission.Bound
+	defer d.vw.update(cfg, s)
 	s.ConnectedSince, s.RxBytes, s.TxBytes, s.ServerCountry = nil, 0, 0, ""
 	if s.Connected {
 		since := d.tun.since.UTC().Truncate(time.Second)
@@ -1505,6 +1550,11 @@ func runDaemon() error {
 	go d.serveAPI(port)
 	// Fetch NordVPN's country list early (it's large), so the web UI's
 	// country picker is filled straight away; refresh it daily.
+	go d.watchDownloads()
+	go d.runRSS()
+	if os.Getenv("NORDVPND_VARDIR") == "" {
+		go watchSource()
+	}
 	go func() {
 		for {
 			if _, err := countries(); err != nil {
@@ -1548,6 +1598,7 @@ func runDaemon() error {
 		d.step()
 		// Reinstalling or upgrading the package replaces its files: keep the
 		// DSM window's port file and key in place.
+		d.hist.record(&d.status, d.status.RxBytes, d.status.TxBytes)
 		ensurePortFile(apiPort(d.lastCfg))
 		ensureCGIKey()
 		rotateLogIfBig()
@@ -1571,6 +1622,9 @@ func runDaemon() error {
 			// Leave the kill switch in place: Transmission stays off the
 			// internet until the tunnel is back or the package is stopped.
 			log.Printf("stopping (kill switch stays on)")
+			d.hist.mu.Lock()
+			d.hist.save()
+			d.hist.mu.Unlock()
 			if d.tun.dev != nil {
 				d.tun.dev.Close()
 			}

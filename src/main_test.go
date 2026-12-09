@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -154,5 +155,59 @@ func TestWantedGrace(t *testing.T) {
 	d.goneSince = time.Now().Add(-time.Hour)
 	if _, on, err := d.wanted(); !on || err == nil {
 		t.Fatalf("damaged settings: on=%v err=%v", on, err)
+	}
+}
+
+func TestDoneWatch(t *testing.T) {
+	dir := t.TempDir()
+	res := func(name, blocks string, done int64) []byte {
+		return []byte(fmt.Sprintf("d10:added-datei1e9:done-datei%de4:name%d:%s8:progressd6:blocks%d:%se5:ratioi0ee", done, len(name), name, len(blocks), blocks))
+	}
+	w := &doneWatch{}
+	os.WriteFile(filepath.Join(dir, "a.resume"), res("Ubuntu", "none", 0), 0644)
+	os.WriteFile(filepath.Join(dir, "b.resume"), res("Old one", "all", 5), 0644)
+	if got := w.scan(dir); len(got) != 0 {
+		t.Fatalf("first scan reported %v", got)
+	}
+	os.WriteFile(filepath.Join(dir, "a.resume"), res("Ubuntu", "all", 0), 0644)
+	if got := w.scan(dir); len(got) != 1 || got[0] != "Ubuntu" {
+		t.Fatalf("finished download: %v", got)
+	}
+	if got := w.scan(dir); len(got) != 0 {
+		t.Fatalf("reported twice: %v", got)
+	}
+	os.WriteFile(filepath.Join(dir, "c.resume"), res("Quick one", "all", time.Now().Unix()), 0644)
+	if got := w.scan(dir); len(got) != 1 {
+		t.Fatalf("download that finished between scans: %v", got)
+	}
+	os.WriteFile(filepath.Join(dir, "d.resume"), res("Added complete", "all", 0), 0644)
+	if got := w.scan(dir); len(got) != 0 {
+		t.Fatalf("a torrent added already complete counted as finished: %v", got)
+	}
+}
+
+func TestFlag(t *testing.T) {
+	if flagOf("GR") != "🇬🇷" || flagOf("") != "" || flagOf("g1") != "" {
+		t.Error(flagOf("GR"))
+	}
+}
+
+func TestHistory(t *testing.T) {
+	old := rootDir
+	rootDir = t.TempDir()
+	defer func() { rootDir = old }()
+	h := &history{}
+	s := &Status{Enabled: true, Connected: true, Secure: true, Server: "gr1"}
+	h.record(s, 100, 50)
+	h.last = h.last.Add(-5 * time.Second)
+	h.record(s, 300, 80)
+	s.Server = "gr2" // new server: its counters start again
+	h.last = h.last.Add(-5 * time.Second)
+	h.record(s, 40, 10)
+	s.Secure, s.Connected = false, false
+	h.record(s, 0, 0)
+	d := h.Recent(1)[0]
+	if d.Rx != 340 || d.Tx != 90 || d.Reconnects != 1 || d.Drops != 1 || d.Protected < 9 {
+		t.Fatalf("%+v", d)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -95,6 +96,8 @@ func publishToWebUI(t *Transmission, s *Status) {
 	pub.Updated = time.Time{}
 	pub.HandshakeAgo = 0
 	pub.RxBytes, pub.TxBytes = 0, 0
+	pub.Notify = nil // settings, not status
+	pub.Source = ""
 	cmp, _ := json.Marshal(pub)
 	cmp = append(cmp, controlKey()...)
 	if bytes.Equal(cmp, lastPublished) && time.Since(lastPublishedAt) < time.Minute {
@@ -581,8 +584,13 @@ func (d *daemon) routes() http.Handler {
 	}))
 	mux.HandleFunc("/vpn/settings", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Token   *string `json:"token"`
-			APIPort *int    `json:"api_port"`
+			Token           *string     `json:"token"`
+			APIPort         *int        `json:"api_port"`
+			NotifyDSM       *bool       `json:"notify_dsm"`
+			NotifyVPN       *bool       `json:"notify_vpn"`
+			NotifyDownloads *bool       `json:"notify_downloads"`
+			Mail            *MailConfig `json:"mail"`
+			MailPassword    *string     `json:"smtp_password"`
 		}
 		if err := body(r, &in); err != nil {
 			reply(w, 400, map[string]string{"error": "bad request"})
@@ -619,6 +627,31 @@ func (d *daemon) routes() http.Handler {
 				m["api_port"] = *in.APIPort
 				newPort = *in.APIPort
 			}
+			for k, v := range map[string]*bool{"notify_dsm": in.NotifyDSM, "notify_vpn": in.NotifyVPN, "notify_downloads": in.NotifyDownloads} {
+				if v != nil {
+					m[k] = *v
+				}
+			}
+			if in.Mail != nil {
+				for _, k := range []string{"mail_to", "smtp_host", "smtp_port", "smtp_user", "smtp_from", "ntfy_url", "ntfy_token"} {
+					delete(m, k)
+				}
+				mc := *in.Mail
+				mc.To, mc.Host, mc.User, mc.From = strings.TrimSpace(mc.To), strings.TrimSpace(mc.Host), strings.TrimSpace(mc.User), strings.TrimSpace(mc.From)
+				if mc.To != "" { // empty: email notifications off
+					if err := mc.valid(); err != nil {
+						return err
+					}
+					mc.To, _ = checkMailAddress(mc.To)
+					m["mail_to"], m["smtp_host"], m["smtp_port"] = mc.To, mc.Host, mc.Port
+					if mc.User != "" {
+						m["smtp_user"] = mc.User
+					}
+					if mc.From != "" {
+						m["smtp_from"] = mc.From
+					}
+				}
+			}
 			return nil
 		})
 		if err != nil {
@@ -627,6 +660,23 @@ func (d *daemon) routes() http.Handler {
 			}
 			reply(w, 400, map[string]string{"error": err.Error()})
 			return
+		}
+		// The mail password: replaced when one is sent, removed with email
+		// notifications or with the username.
+		mailOff := in.Mail != nil && (strings.TrimSpace(in.Mail.To) == "" || strings.TrimSpace(in.Mail.User) == "")
+		if mailOff || in.MailPassword != nil {
+			p := ""
+			if !mailOff {
+				p = *in.MailPassword
+			}
+			if len(p) > 500 || strings.ContainsAny(p, "\r\n") {
+				reply(w, 400, map[string]string{"error": "that password can't be used"})
+				return
+			}
+			if err := saveMailPassword(p); err != nil {
+				reply(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
 		}
 		if in.Token != nil {
 			forgetKey() // the NordLynx key belongs to the account
@@ -642,6 +692,126 @@ func (d *daemon) routes() http.Handler {
 			go func() { time.Sleep(300 * time.Millisecond); d.serveOn(newLn) }()
 		}
 		d.kick()
+	}))
+	mux.HandleFunc("/vpn/history", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, d.hist.Recent(14))
+	}))
+	mux.HandleFunc("/vpn/notify/test", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		cfg, _ := loadConfig()
+		p := prefsOf(cfg)
+		if !p.DSM && p.Mail.To == "" {
+			reply(w, 400, map[string]string{"error": "turn on DSM notifications or set up email first"})
+			return
+		}
+		cfg.NotifyVPN = nil // a test always goes out
+		if err := notify(cfg, "vpn", "NordVPN Transmission", "Test notification: this is how you'll hear about the VPN and finished downloads."); err != nil {
+			reply(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/rss", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, rss.snapshot())
+	}))
+	mux.HandleFunc("/vpn/rss/feeds", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Feeds []Feed `json:"feeds"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&in); err != nil || len(in.Feeds) > 100 {
+			reply(w, 400, map[string]string{"error": `send {"feeds": [...]} with at most 100 feeds`})
+			return
+		}
+		seen := map[string]bool{}
+		for i := range in.Feeds {
+			if err := validFeed(&in.Feeds[i]); err != nil {
+				reply(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if seen[in.Feeds[i].ID] {
+				reply(w, 400, map[string]string{"error": "two feeds share an id"})
+				return
+			}
+			seen[in.Feeds[i].ID] = true
+		}
+		if err := rss.setFeeds(in.Feeds); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		rss.poke()
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/rss/check", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		rss.poke()
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/rss/preview", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var f Feed
+		if err := body(r, &f); err != nil {
+			reply(w, 400, map[string]string{"error": "bad request"})
+			return
+		}
+		f.ID = "preview"
+		if err := validFeed(&f); err != nil {
+			reply(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		items, err := fetchFeed(f.URL)
+		if err != nil {
+			reply(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
+		if len(items) > 100 {
+			items = items[:100]
+		}
+		for i := range items {
+			items[i].Match, _ = f.matches(items[i].Title)
+			items[i].Match = items[i].Match && items[i].Link != ""
+		}
+		reply(w, 200, map[string]any{"items": items})
+	}))
+	mux.HandleFunc("/vpn/rss/login", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := body(r, &in); err != nil || len(in.Username) > 200 || len(in.Password) > 200 {
+			reply(w, 400, map[string]string{"error": "bad request"})
+			return
+		}
+		if in.Username != "" || in.Password != "" {
+			h := "Basic " + base64.StdEncoding.EncodeToString([]byte(in.Username+":"+in.Password))
+			if _, err := d.rpcCall("session-get", map[string]any{"fields": []string{"version"}}, h); err != nil {
+				msg := err.Error()
+				if strings.Contains(msg, "login") {
+					msg = "Transmission didn't accept that username and password"
+				}
+				reply(w, 400, map[string]string{"error": msg})
+				return
+			}
+		}
+		if err := saveTransmissionLogin(in.Username, in.Password); err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		log.Printf("RSS: Transmission login %s", map[bool]string{true: "saved", false: "removed"}[in.Username != "" || in.Password != ""])
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("/vpn/webui", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		t := d.tr
+		d.mu.Unlock()
+		reply(w, 200, webui.state(webDir(t)))
+	}))
+	mux.HandleFunc("/vpn/webui/update", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		t := d.tr
+		d.mu.Unlock()
+		if err := webui.start(webDir(t)); err != nil {
+			reply(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		log.Printf("web UI asked for a Transmissionic update")
+		reply(w, 202, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("/vpn/log", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := os.ReadFile(logPath)

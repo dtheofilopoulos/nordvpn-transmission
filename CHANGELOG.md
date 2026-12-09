@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0
+- RSS automation: the NAS reads your feeds and adds new items that match to Transmission, with or without a browser open. Each feed has words (or a regular expression) to look for and to skip, its own download folder and how often to check; what a feed lists when you add it counts as already seen. Set up in Transmissionic, with a live preview of what would download
+- Notifications when the VPN is lost (after a minute and a half) and when it's back, when a download finishes and when RSS adds something: on the DSM desktop, and by email. For your phone, use your Pushover email address; Pushover shows the subject as the title. The mail password is kept where only root can read it
+- Transmissionic updates from the web page: when an update is available, Update now installs it on the NAS and reloads the page. No SSH or scheduled task needed for that
+- Everything Transmission's user sends goes through the VPN, DNS lookups included (to NordVPN's DNS); your home network stays reachable. Shown in the panel as "DNS and other traffic"
+- The fastest server is picked by measured response time and load, not load alone
+- Last 7 days in the panel: how much of the time Transmission was protected, outages, and what went through the VPN
+- The panel shows whether Package Center can reach this package's source, as the NAS sees it
+- Settings panel: labelled controls for screen readers, readable contrast for every button and badge
+
 ## 1.3.3
 - New icon: the Transmissionic logo with a green VPN shield in its corner
 

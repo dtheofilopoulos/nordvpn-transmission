@@ -8,12 +8,12 @@
 <style>
   :root {
     --bg: #f6f7fb; --panel: #ffffff; --line: #e6e9f0; --text: #141a2b; --muted: #6b7489;
-    --primary: #3b6cf6; --primary-soft: rgba(59,108,246,.12); --ok: #1f9d63; --bad: #d64545; --warn: #c98a14;
+    --primary: #3b6cf6; --primary-text: #2a56d8; --primary-soft: rgba(59,108,246,.12); --ok: #1f9d63; --ok-text: #137a4a; --bad: #d64545; --warn: #c98a14;
     --r: 10px; --r-lg: 14px;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #070d1b; --panel: #0d162b; --line: #222d45; --text: #e8ecf6; --muted: #8a94a8;
-            --primary: #6f8cff; --primary-soft: rgba(111,140,255,.16); --ok: #3ccf8e; --bad: #ff6b6b; --warn: #f0b44c; }
+            --primary: #6f8cff; --primary-text: #8ea4ff; --primary-soft: rgba(111,140,255,.16); --ok: #3ccf8e; --ok-text: #3ccf8e; --bad: #ff6b6b; --warn: #f0b44c; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -30,11 +30,12 @@
   section h2 { font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--muted); margin: 0;
                padding: 16px 24px 4px; text-transform: none; }
   .row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 8px 24px; }
-  .row + .row { border-top: 1px solid var(--line); }
+  .row + .row, .edit + .row { border-top: 1px solid var(--line); }
+  [hidden] { display: none !important; }
   .row .label { flex: 1; min-width: 0; }
   .row .label small { display: block; color: var(--muted); font-size: 13px; }
   .row .value { color: var(--muted); text-align: right; font-size: 14px; overflow-wrap: anywhere; }
-  select, input[type=text], input[type=password], input[type=number] {
+  select, input[type=text], input[type=password], input[type=number], input[type=email] {
     height: 36px; border: 1px solid var(--line); border-radius: var(--r); background: var(--bg); color: var(--text);
     font: inherit; font-size: 14px; padding: 0 12px; min-width: 0; }
   select { padding-right: 28px; }
@@ -42,7 +43,7 @@
   input[type=number] { width: 110px; }
   button { height: 36px; border: 0; border-radius: var(--r); padding: 0 16px; font: inherit; font-size: 14px; font-weight: 600;
            cursor: pointer; background: var(--primary); color: #fff; }
-  button.ghost { background: var(--primary-soft); color: var(--primary); }
+  button.ghost { background: var(--primary-soft); color: var(--primary-text); }
   button:disabled { opacity: .5; cursor: default; }
   .switch { position: relative; width: 44px; height: 24px; flex: none; }
   .switch input { opacity: 0; width: 0; height: 0; }
@@ -60,20 +61,32 @@
   .badge { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px; border-radius: 999px;
            font-size: 12px; font-weight: 600; white-space: nowrap; }
   .badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  .badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+  .badge.ok { color: var(--ok-text); background: color-mix(in srgb, var(--ok) 12%, transparent); }
   .badge.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
   .badge.wait { color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent); }
   .edit { border-top: 1px solid var(--line); padding: 12px 24px 16px; }
   .edit p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
   .edit a { color: var(--primary); text-decoration: none; white-space: nowrap; }
   .edit-row { display: flex; gap: 8px; }
-  .edit-row input { flex: 1; width: auto; }
+  .edit-row input { flex: 1; width: auto; min-width: 0; }
+  .edit-row + .edit-row { margin-top: 8px; }
+  .edit-row.end { justify-content: flex-end; }
+  .edit-row input.port { flex: 0 0 96px; }
+  .edit .note { margin: 10px 0 12px; padding: 0; }
+  button.ghost.danger { color: var(--bad); }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: var(--bg);
            padding: 10px 16px; border-radius: var(--r); font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
   body.in-dsm header h1, body.in-dsm header img { display: none; }
   body.in-dsm header { justify-content: flex-end; }
   @media (max-width: 560px) { input[type=password], input[type=text] { width: 100%; } .row.stack { flex-wrap: wrap; } }
+.hist { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 14px; align-items: center; padding: 4px 24px 8px; }
+.hist .d { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hist .bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.hist .bar i { display: block; height: 100%; border-radius: 4px; background: var(--ok, #22c55e); }
+.hist .bar.off i { background: transparent; }
+.hist .t { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; font-size: 13px; }
+.hist .t b { color: var(--warn, #f59e0b); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -90,11 +103,11 @@
     <h2>Connection</h2>
     <div class="row">
       <div class="label">Send Transmission through NordVPN<small>Everything else on the NAS keeps your normal connection.</small></div>
-      <label class="switch"><input type="checkbox" id="enabled"><span></span></label>
+      <label class="switch"><input type="checkbox" id="enabled" aria-label="Use the VPN"><span></span></label>
     </div>
     <div class="row">
       <div class="label">Country<small>P2P servers only.</small></div>
-      <select id="country"><option value="">Fastest near you</option></select>
+      <select id="country" aria-label="Country"><option value="">Fastest near you</option></select>
     </div>
     <div class="row">
       <div class="label">Server</div>
@@ -130,6 +143,10 @@
       <div class="value" id="trBound">–</div>
     </div>
     <div class="row">
+      <div class="label">DNS and other traffic<small>Tracker lookups and anything else Transmission's user sends.</small></div>
+      <div class="value" id="userRoute">–</div>
+    </div>
+    <div class="row">
       <div class="label">Kill switch<small>Blocks Transmission's traffic whenever the VPN is down.</small></div>
       <div class="value" id="ks">–</div>
     </div>
@@ -139,6 +156,59 @@
     </div>
     <p class="note warn" id="trNotice" hidden></p>
     <p class="note">NordVPN doesn't forward ports, so Transmission's port test reports a closed port while the VPN is on. Downloads still work.</p>
+  </section>
+
+  <section>
+    <h2>Last 7 days</h2>
+    <div id="hist" class="hist"></div>
+    <p class="note" id="histNote">How much of the time the VPN was on, Transmission was protected; and what went through the VPN.</p>
+  </section>
+
+  <section>
+    <h2>Notifications</h2>
+    <div class="row" id="dsmRow">
+      <div class="label">On the DSM desktop<small>For DSM's administrators.</small></div>
+      <label class="switch"><input type="checkbox" id="nDSM" aria-label="Notifications on the DSM desktop"><span></span></label>
+    </div>
+    <div class="row">
+      <div class="label">By email<small id="mailState">To any address. For your phone, use your Pushover email address: the subject becomes the title.</small></div>
+      <span class="value" id="mailValue">Off</span>
+      <button class="ghost" id="editMail">Set up</button>
+    </div>
+    <div class="edit" id="mailEdit" hidden>
+      <div class="edit-row">
+        <input type="email" id="mailTo" aria-label="Send to" placeholder="Send to, e.g. yourkey@pomail.net" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="edit-row">
+        <input type="text" id="smtpHost" aria-label="Mail server" placeholder="Mail server, e.g. smtp.gmail.com" autocomplete="off" spellcheck="false">
+        <input type="number" id="smtpPort" aria-label="Mail server port" placeholder="Port" min="1" max="65535" value="587" class="port">
+      </div>
+      <div class="edit-row">
+        <input type="text" id="smtpUser" aria-label="Mail username" placeholder="Username (usually your email address)" autocomplete="off" spellcheck="false">
+        <input type="password" id="smtpPass" aria-label="Mail password" placeholder="Password" autocomplete="new-password">
+      </div>
+      <div class="edit-row">
+        <input type="email" id="smtpFrom" aria-label="From address" placeholder="From (optional; the username if empty)" autocomplete="off" spellcheck="false">
+      </div>
+      <p class="note" id="mailHint">Gmail: smtp.gmail.com, port 587, and an app password (Google account → Security → App passwords). The password is kept on the NAS where only the system can read it.</p>
+      <div class="edit-row end">
+        <button class="ghost danger" id="offMail" hidden>Turn off</button>
+        <button class="ghost" id="cancelMail">Cancel</button>
+        <button id="saveMail">Save</button>
+      </div>
+    </div>
+    <div class="row">
+      <div class="label">VPN lost and back<small>When the connection has been down for a minute and a half, and when it's back.</small></div>
+      <label class="switch"><input type="checkbox" id="nVPN" aria-label="Notify when the VPN is lost and back"><span></span></label>
+    </div>
+    <div class="row">
+      <div class="label">Finished downloads</div>
+      <label class="switch"><input type="checkbox" id="nDownloads" aria-label="Notify about finished downloads"><span></span></label>
+    </div>
+    <div class="row">
+      <div class="label">Try it</div>
+      <button class="ghost" id="testNotify">Send a test</button>
+    </div>
   </section>
 
   <section>
@@ -152,10 +222,14 @@
       <p>Paste a new access token. Create one in your Nord Account under <b>NordVPN → Manual setup → Access token</b>.
          <a href="https://my.nordaccount.com/dashboard/nordvpn/manual-configuration/" target="_blank" rel="noopener">Open Nord Account</a></p>
       <div class="edit-row">
-        <input type="password" id="token" placeholder="Access token" autocomplete="off" spellcheck="false">
+        <input type="password" id="token" aria-label="NordVPN access token" placeholder="Access token" autocomplete="off" spellcheck="false">
         <button class="ghost" id="cancelToken">Cancel</button>
         <button id="saveToken">Save</button>
       </div>
+    </div>
+    <div class="row" id="sourceRow" hidden>
+      <div class="label">Package Center updates<small>The update source, as the NAS sees it.</small></div>
+      <span class="value" id="sourceValue">–</span>
     </div>
     <div class="row">
       <div class="label">Control port<small>Used by Transmissionic's VPN controls on your home network.</small></div>
@@ -164,7 +238,7 @@
     </div>
     <div class="edit" id="portEdit" hidden>
       <div class="edit-row">
-        <input type="number" id="port" min="1024" max="65535">
+        <input type="number" id="port" aria-label="Control port" min="1024" max="65535">
         <button class="ghost" id="cancelPort">Cancel</button>
         <button id="savePort">Save</button>
       </div>
@@ -173,13 +247,14 @@
 
   <section>
     <h2>Log</h2>
-    <pre id="log">…</pre>
+    <pre id="log" tabindex="0" aria-label="Recent log">…</pre>
   </section>
 </main>
 <div class="toast" id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 let busy = false;
+let lastStatus = null;
 // Inside DSM the page is served by DSM and talks to the helper through
 // index.cgi; on the helper's own port it talks to the helper directly.
 const IN_DSM = location.pathname.indexOf("/webman/3rdparty/") >= 0;
@@ -248,6 +323,7 @@ function ago(s) {
   return Math.round(s / 60) + " min ago";
 }
 function render(s) {
+  lastStatus = s;
   const pill = $("pill");
   // "Protected" only when the tunnel is up AND Transmission's own sockets are
   // on it; connected alone isn't enough.
@@ -266,6 +342,16 @@ function render(s) {
   $("server").textContent = !s.server ? "–" : s.server_country
     ? flag(s.server_country) + ((s.server_city || "").split(",")[0].trim() ? (s.server_city || "").split(",")[0].trim() + " · " : "") + s.server
     : (s.server_city ? s.server_city + " · " : "") + s.server;
+  $("sourceRow").hidden = !s.source;
+  if (s.source) { $("sourceValue").textContent = s.source; $("sourceValue").style.color = /^OK/.test(s.source) ? "" : "var(--warn)"; }
+  $("userRoute").textContent = !s.enabled ? "–" : s.user_route === "on" ? "Through the VPN" : s.user_route ? "Not covered: " + s.user_route : "–";
+  const n = s.notify || {};
+  if (!busy) {
+    $("nDSM").checked = !!n.dsm; $("nVPN").checked = !!n.vpn; $("nDownloads").checked = !!n.downloads;
+  }
+  $("dsmRow").hidden = n.dsm_available === false;
+  $("mailValue").textContent = n.mail_to || "Off";
+  $("editMail").textContent = n.mail_to ? "Change" : "Set up";
   $("uptimeRow").hidden = !s.connected_since;
   if (s.connected_since) $("uptime").textContent = since(s.connected_since);
   $("trafficRow").hidden = !s.connected_since;
@@ -298,11 +384,84 @@ async function refresh() {
   try { const l = await api("vpn/log"); const el = $("log"); const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
         el.textContent = l.lines.join("\n") || "Nothing yet."; if (atEnd) el.scrollTop = el.scrollHeight; } catch (e) {}
 }
+// Runs a change, shows the outcome, and says whether it worked.
 async function act(fn, ok) {
   busy = true;
-  try { await fn(); if (ok) toast(ok); } catch (e) { toast(e.message); }
+  let done = false;
+  try { await fn(); done = true; if (ok) toast(ok); } catch (e) { toast(e.message); }
   busy = false; setTimeout(refresh, 600);
+  return done;
 }
+for (const [id, key] of [["nDSM", "notify_dsm"], ["nVPN", "notify_vpn"], ["nDownloads", "notify_downloads"]]) {
+  $(id).onchange = (e) => act(() => api("vpn/settings", { [key]: e.target.checked }), "Saved");
+}
+$("editMail").onclick = () => {
+  const n = (lastStatus && lastStatus.notify) || {};
+  $("mailEdit").hidden = false;
+  $("mailTo").value = n.mail_to || "";
+  $("smtpHost").value = n.smtp_host || "";
+  $("smtpPort").value = n.smtp_port || 587;
+  $("smtpUser").value = n.smtp_user || "";
+  $("smtpFrom").value = n.smtp_from || "";
+  $("smtpPass").value = "";
+  $("smtpPass").placeholder = n.smtp_password ? "Password (saved; type to replace)" : "Password";
+  $("offMail").hidden = !n.mail_to;
+  $("mailTo").focus();
+};
+$("cancelMail").onclick = () => { $("mailEdit").hidden = true; };
+$("offMail").onclick = () => {
+  act(() => api("vpn/settings", { mail: { mail_to: "" } }), "Email notifications off")
+    .then((done) => { if (done) $("mailEdit").hidden = true; });
+};
+// Gmail and the like: fill in the usual server from the address.
+$("smtpUser").onchange = () => {
+  const dom = ($("smtpUser").value.split("@")[1] || "").toLowerCase();
+  const known = { "gmail.com": "smtp.gmail.com", "googlemail.com": "smtp.gmail.com", "outlook.com": "smtp-mail.outlook.com", "hotmail.com": "smtp-mail.outlook.com", "live.com": "smtp-mail.outlook.com", "yahoo.com": "smtp.mail.yahoo.com", "icloud.com": "smtp.mail.me.com", "me.com": "smtp.mail.me.com" };
+  if (!$("smtpHost").value && known[dom]) { $("smtpHost").value = known[dom]; $("smtpPort").value = 587; }
+};
+$("saveMail").onclick = () => {
+  const mail = {
+    mail_to: $("mailTo").value.trim(), smtp_host: $("smtpHost").value.trim(), smtp_port: parseInt($("smtpPort").value, 10) || 0,
+    smtp_user: $("smtpUser").value.trim(), smtp_from: $("smtpFrom").value.trim(),
+  };
+  const body = { mail };
+  if ($("smtpPass").value) body.smtp_password = $("smtpPass").value;
+  act(() => api("vpn/settings", body), mail.mail_to ? "Saved. Send a test to check it." : "Email notifications off")
+    .then((done) => { if (done) { $("mailEdit").hidden = true; $("smtpPass").value = ""; } });
+};
+// Last 7 days, newest at the bottom.
+async function loadHistory() {
+  let days;
+  try { days = await api("vpn/history"); } catch (e) { return; }
+  if (!Array.isArray(days)) return;
+  const box = $("hist");
+  box.textContent = "";
+  for (const d of days.slice(-7)) {
+    const when = new Date(d.date + "T12:00:00");
+    const label = document.createElement("span");
+    label.className = "d";
+    label.textContent = when.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    const bar = document.createElement("span");
+    bar.className = "bar" + (d.on ? "" : " off");
+    const fill = document.createElement("i");
+    const share = d.on ? Math.min(1, d.protected / d.on) : 0;
+    fill.style.width = (share * 100).toFixed(1) + "%";
+    bar.title = d.on ? Math.round(share * 100) + "% protected while on" : "VPN off";
+    bar.appendChild(fill);
+    const t = document.createElement("span");
+    t.className = "t";
+    t.textContent = d.on ? "↓ " + bytes(d.rx) + "  ↑ " + bytes(d.tx) : "–";
+    if (d.drops) {
+      const b = document.createElement("b");
+      b.textContent = "  " + d.drops + (d.drops === 1 ? " outage" : " outages");
+      t.appendChild(b);
+    }
+    box.append(label, bar, t);
+  }
+}
+loadHistory();
+setInterval(loadHistory, 60000);
+$("testNotify").onclick = () => act(() => api("vpn/notify/test", {}), "Test sent");
 $("enabled").onchange = (e) => act(() => api("vpn/state", { enabled: e.target.checked }), e.target.checked ? "Connecting…" : "VPN off");
 $("country").onchange = (e) => act(() => api("vpn/country", { country: e.target.value }), "Switching country…");
 $("reconnect").onclick = () => act(() => api("vpn/reconnect", {}), "Switching server…");

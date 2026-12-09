@@ -12,7 +12,11 @@
 * **NordLynx (WireGuard)** with your NordVPN access token. No NordVPN app, and your password is never stored.
 * **P2P servers only**, in the country you choose or the fastest near you. A server that stops answering is noticed within a minute and replaced.
 * **Kill switch, two layers deep.** Whenever the VPN is down, through reboots, upgrades and a stopped helper, Transmission's traffic is blocked instead of leaking out of your normal connection.
-* **See what it's doing:** the server and its flag, how long you've been connected and how much has gone through the VPN.
+* **DNS too.** Everything Transmission's user sends goes through the VPN, name lookups included, while your home network stays reachable.
+* **See what it's doing:** the server and its flag, how long you've been connected, how much has gone through the VPN, and the last 7 days at a glance.
+* **Notifications** when the VPN drops or comes back, when a download finishes and when RSS adds something: on the DSM desktop and by email, which can go to your phone through Pushover.
+* **RSS automation.** Feeds are checked on the NAS and matching new items are added to Transmission, set up from Transmissionic with a live preview.
+* **One-click web UI updates.** Transmissionic's Update now installs a new version on the NAS for you.
 * **Protected means protected.** The status only says so when Transmission's own sockets are on the VPN, checked socket by socket, not just when the tunnel is up.
 * **Settings panel** in the DSM main menu, and status and controls in [Transmissionic](https://github.com/dtheofilopoulos/Transmissionic).
 * **Updates through Package Center**, without losing the VPN setting.
@@ -63,6 +67,14 @@ docker run -d --name nordvpn-transmission --restart unless-stopped \
 * **The port test in Transmission reports a closed port** while the VPN is on. NordVPN doesn't offer port forwarding; downloads still work.
 * **Transmission in Docker** must use the container's **host** network, otherwise it can't use the tunnel. The panel says so if that's the case.
 
+## Notifications by email (Pushover)
+
+**Main menu → NordVPN Transmission → Notifications → By email → Set up.** Send to your Pushover email address (in the Pushover app or on pushover.net: *your-user-key@pomail.net*, or an alias you made), and enter a mail server that can send for you. For Gmail that's `smtp.gmail.com`, port `587`, your Gmail address as username and an [app password](https://myaccount.google.com/apppasswords). **Send a test** checks it straight away. Pushover shows the email's subject as the notification's title.
+
+## RSS
+
+In Transmissionic: **side menu → Automation → RSS feeds** (or the command bar). Add a feed's address, words the title must contain (all of them) and words it must not contain (any of them), or a regular expression between slashes such as `/S\d+E\d+/`. The preview shows what would be downloaded. If Transmission asks for a username and password, enter them once in the same screen; they're checked with Transmission and kept on the NAS, readable by root only.
+
 # How it works
 
 * A userspace WireGuard interface, `nordlynx`, holds the address `10.5.0.2`.
@@ -71,6 +83,9 @@ docker run -d --name nordvpn-transmission --restart unless-stopped \
 * The DSM settings window is served by DSM; its `index.cgi` checks your DSM sign-in and passes requests to the helper on `127.0.0.1`, which lets DSM administrators in.
 * Transmissionic's controls talk to the helper on the control port (9095 by default, chosen at install), or through a login proxy that forwards `/vpn/`. A request is accepted with Transmission's own login (and its address whitelist), or with a control key that the helper puts in `vpn.json`, a file Transmission only serves to someone signed in to it. Requests from other websites are refused.
 * Status for the web interface is also written to `vpn.json` in Transmission's web folder.
+* Traffic from Transmission's user that isn't bound to `10.5.0.2` (DNS lookups, tracker names, a .torrent download) is marked by owner and routed into the tunnel too; DNS goes to NordVPN's resolver, and private addresses stay on your network. If Transmission runs as root this is skipped, and the panel says why.
+* RSS feeds, the seen list and Transmission's login for RSS are kept under the helper's root-only folder; feeds are checked by the helper itself.
+* **Update now** in Transmissionic asks the helper to download the latest release from GitHub, unpack it next to Transmission's web folder and swap the folders, keeping `default.json` and `vpn.json`.
 
 Log: `/var/log/nordvpnd.log`. Status from SSH: `sudo /var/packages/NordVPNTransmission/target/bin/nordvpnd status`.
 
