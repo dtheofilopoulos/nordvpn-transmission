@@ -703,8 +703,8 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("/vpn/notify/test", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		cfg, _ := loadConfig()
 		p := prefsOf(cfg)
-		if !p.DSM && p.Mail.To == "" {
-			reply(w, 400, map[string]string{"error": "turn on DSM notifications or set up email first"})
+		if !p.DSM && p.Mail.To == "" && push.Count() == 0 {
+			reply(w, 400, map[string]string{"error": "turn on DSM notifications, set up email, or turn notifications on on a device first"})
 			return
 		}
 		cfg.NotifyVPN = nil // a test always goes out

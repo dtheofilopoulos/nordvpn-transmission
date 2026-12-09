@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+- Notifications on your phone from the web UI itself: turn them on in Transmissionic's Settings → This device (on iPhone, in the web UI added to the Home Screen and opened over HTTPS). VPN lost and back, finished downloads, RSS and cleanup, as set here
+- Messages are encrypted for each device and signed with this NAS's own key (standard Web Push); a device that unsubscribes is forgotten automatically
+- A newer VPN message replaces the older one on the Lock Screen ("back" replaces "lost")
+
 ## 2.1.0
 - Sorting for Jellyfin: a finished download with a label moves to that label's folder (Transmission keeps seeding it from there), then Jellyfin rescans its libraries
 - While Jellyfin is playing, Transmission switches to its slow speeds or pauses, and goes back 90 seconds after playback stops

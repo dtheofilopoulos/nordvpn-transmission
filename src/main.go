@@ -182,7 +182,7 @@ const heartbeat = 10 * time.Minute
 // heartbeat otherwise.
 func writeStatus(s *Status) {
 	s.Version = version
-	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts"}
+	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts", "push"}
 	s.Heartbeat = int(heartbeat / time.Second)
 	s.Updated = time.Now().UTC()
 	cmp := *s

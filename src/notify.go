@@ -61,6 +61,17 @@ func notify(c Config, kind, title, msg string) error {
 			errs = append(errs, err)
 		}
 	}
+	// Phones and computers that turned notifications on in the web UI.
+	if push.Count() > 0 {
+		tag := kind + "-" + title
+		if kind == "vpn" {
+			tag = "vpn" // "back" replaces "lost" on the lock screen
+		}
+		urgent := kind == "vpn" && strings.Contains(strings.ToLower(title), "lost")
+		if err := push.Send(PushMsg{Title: title, Body: msg, Tag: tag}, urgent); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
 }
 

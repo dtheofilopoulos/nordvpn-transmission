@@ -140,6 +140,50 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 	}))
 	// Siri Shortcuts and the widget page: not browsers on this NAS's pages,
 	// so the shortcut key (in the address or a header) is the login.
+	mux.HandleFunc("/vpn/push", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		// The key to subscribe with, and whether this device is subscribed.
+		var in struct {
+			Endpoint string `json:"endpoint"`
+		}
+		_ = readJSON(r, &in, 4096)
+		k, err := push.PublicKey()
+		if err != nil {
+			reply(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]any{"key": k, "subscribed": in.Endpoint != "" && push.Has(in.Endpoint), "devices": push.Count()})
+	}))
+	mux.HandleFunc("/vpn/push/subscribe", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in PushSub
+		if err := readJSON(r, &in, 8192); err != nil {
+			reply(w, 400, map[string]string{"error": "bad request"})
+			return
+		}
+		if err := push.Add(in); err != nil {
+			reply(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]any{"ok": true, "devices": push.Count()})
+	}))
+	mux.HandleFunc("/vpn/push/unsubscribe", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Endpoint string `json:"endpoint"`
+		}
+		_ = readJSON(r, &in, 4096)
+		push.Remove(in.Endpoint)
+		reply(w, 200, map[string]any{"ok": true, "devices": push.Count()})
+	}))
+	mux.HandleFunc("/vpn/push/test", guard("POST", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Endpoint string `json:"endpoint"`
+		}
+		_ = readJSON(r, &in, 4096)
+		if err := push.SendTo(in.Endpoint, PushMsg{Title: "NordVPN Transmission", Body: "Notifications are on for this device.", Tag: "test"}); err != nil {
+			reply(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("/vpn/sc/", d.shortcut)
 	mux.HandleFunc("/vpn/widget", d.widget)
 }
