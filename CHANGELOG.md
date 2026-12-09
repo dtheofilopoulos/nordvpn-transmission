@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2
+- Shows how long the VPN has been connected and how much has gone through it, and the server's country flag
+- The kill switch's firewall rules are checked one by one, so none is ever added twice
+
 ## 1.3.1
 - Fix: the firewall layer of the kill switch wasn't added on DSM (its iptables has no "comment" module), and the log repeated the error every 10 minutes. The routing kill switch was in place throughout
 

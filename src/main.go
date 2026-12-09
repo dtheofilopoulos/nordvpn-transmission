@@ -114,6 +114,12 @@ type Status struct {
 	Server       string    `json:"server,omitempty"`
 	ServerCity   string    `json:"server_city,omitempty"`
 	HandshakeAgo int64     `json:"last_handshake_seconds,omitempty"`
+	// This connection: since when, and what has gone through it.
+	ConnectedSince *time.Time `json:"connected_since,omitempty"`
+	RxBytes        int64      `json:"rx_bytes,omitempty"`
+	TxBytes        int64      `json:"tx_bytes,omitempty"`
+	// The server's country (two letters, from its name such as gr110).
+	ServerCountry string `json:"server_country,omitempty"`
 	ExitIP       string    `json:"exit_ip,omitempty"`
 	Protected    *bool     `json:"protected,omitempty"`
 	Transmission TrStatus  `json:"transmission"`
@@ -158,6 +164,7 @@ func writeStatus(s *Status) {
 	cmp := *s
 	cmp.Updated = time.Time{}
 	cmp.HandshakeAgo = 0
+	cmp.RxBytes, cmp.TxBytes = 0, 0 // counters alone don't need a write
 	body, _ := json.Marshal(cmp)
 	if bytes.Equal(body, lastStatus.body) && time.Since(lastStatus.at) < time.Minute {
 		return
@@ -585,6 +592,27 @@ func (t *Tunnel) setPeer(s Server) error {
 	t.since = time.Now()
 	return nil
 }
+
+// traffic returns the bytes received and sent through the current server.
+func (t *Tunnel) traffic() (rx, tx int64) {
+	if t.dev == nil {
+		return 0, 0
+	}
+	out, err := t.dev.IpcGet()
+	if err != nil {
+		return 0, 0
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(line, "rx_bytes="); ok {
+			rx, _ = strconv.ParseInt(v, 10, 64)
+		} else if v, ok := strings.CutPrefix(line, "tx_bytes="); ok {
+			tx, _ = strconv.ParseInt(v, 10, 64)
+		}
+	}
+	return rx, tx
+}
+
+var hostCountry = regexp.MustCompile(`^([a-z]{2})\d`)
 
 // handshakeAge returns seconds since the last handshake, or -1 for never.
 func (t *Tunnel) handshakeAge() int64 {
@@ -1307,6 +1335,7 @@ func (d *daemon) step() {
 			d.tun.down()
 		}
 		s.Connected, s.Secure, s.Server, s.ServerCity, s.ExitIP, s.Protected, s.HandshakeAgo = false, false, "", "", "", nil, 0
+		s.ConnectedSince, s.RxBytes, s.TxBytes, s.ServerCountry = nil, 0, 0, ""
 		s.Error = d.bindErr
 		if cfgErr != nil && wantedOn() {
 			s.Error = cfgErr.Error()
@@ -1419,6 +1448,15 @@ func (d *daemon) step() {
 	}
 	s.HandshakeAgo = age
 	s.Secure = s.Connected && s.Transmission.Found && s.Transmission.Bound
+	s.ConnectedSince, s.RxBytes, s.TxBytes, s.ServerCountry = nil, 0, 0, ""
+	if s.Connected {
+		since := d.tun.since.UTC().Truncate(time.Second)
+		s.ConnectedSince = &since
+		s.RxBytes, s.TxBytes = d.tun.traffic()
+		if m := hostCountry.FindStringSubmatch(s.Server); m != nil {
+			s.ServerCountry = strings.ToUpper(m[1])
+		}
+	}
 	if !s.Connected {
 		s.ExitIP, s.Protected = "", nil
 	} else if time.Since(d.tun.checked) > 10*time.Minute {

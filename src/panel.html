@@ -100,6 +100,14 @@
       <div class="label">Server</div>
       <div class="value" id="server">–</div>
     </div>
+    <div class="row" id="uptimeRow" hidden>
+      <div class="label">Connected for</div>
+      <div class="value" id="uptime">–</div>
+    </div>
+    <div class="row" id="trafficRow" hidden>
+      <div class="label">Through the VPN</div>
+      <div class="value" id="traffic">–</div>
+    </div>
     <div class="row">
       <div class="label">VPN address</div>
       <div class="value" id="exit">–</div>
@@ -178,6 +186,19 @@ const IN_DSM = location.pathname.indexOf("/webman/3rdparty/") >= 0;
 if (IN_DSM) document.body.classList.add("in-dsm");
 // Outside DSM the page is served at / (its own port) or /vpn/ (through a
 // login proxy that forwards /vpn/); either way the API is at /vpn/....
+// A country's flag from its two letters (GR → 🇬🇷), followed by a space.
+const flag = (cc) => /^[A-Z]{2}$/.test(cc || "") ? String.fromCodePoint(...[...cc].map((c) => 0x1F1A5 + c.charCodeAt(0))) + " " : "";
+const bytes = (n) => {
+  n = n || 0;
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (i && n < 10 ? n.toFixed(1) : Math.round(n)) + " " + u[i];
+};
+const since = (iso) => {
+  const s = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? d + " d " + h + " h" : h ? h + " h " + m + " min" : m ? m + " min" : "under a minute";
+};
 const url = (p) => IN_DSM ? "index.cgi?p=" + encodeURIComponent(p) : "/" + p;
 // Opened from Transmissionic: its control key comes in the link (#k=...).
 const KEY = (() => {
@@ -241,7 +262,14 @@ function render(s) {
     if (document.activeElement !== $("country")) $("country").value = s.country || "";
     $("portValue").textContent = s.api_port || location.port || "9095";
   }
-  $("server").textContent = s.server ? (s.server_city ? s.server_city + " · " : "") + s.server : "–";
+  // The flag says the country, so: "🇬🇷 Athens · gr110.nordvpn.com"
+  $("server").textContent = !s.server ? "–" : s.server_country
+    ? flag(s.server_country) + ((s.server_city || "").split(",")[0].trim() ? (s.server_city || "").split(",")[0].trim() + " · " : "") + s.server
+    : (s.server_city ? s.server_city + " · " : "") + s.server;
+  $("uptimeRow").hidden = !s.connected_since;
+  if (s.connected_since) $("uptime").textContent = since(s.connected_since);
+  $("trafficRow").hidden = !s.connected_since;
+  if (s.connected_since) $("traffic").textContent = "↓ " + bytes(s.rx_bytes) + "  ↑ " + bytes(s.tx_bytes);
   $("exit").textContent = s.exit_ip ? s.exit_ip + (s.protected === true ? " (NordVPN)" : "") : "–";
   $("hs").textContent = s.enabled ? ago(s.last_handshake_seconds) : "–";
   $("trBound").textContent = !s.transmission.found ? "Transmission isn't running" : s.transmission.bound ? "Yes" : (s.enabled ? "Not yet" : "No");

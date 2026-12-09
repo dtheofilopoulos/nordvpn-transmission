@@ -94,6 +94,7 @@ func publishToWebUI(t *Transmission, s *Status) {
 	pub := *s
 	pub.Updated = time.Time{}
 	pub.HandshakeAgo = 0
+	pub.RxBytes, pub.TxBytes = 0, 0
 	cmp, _ := json.Marshal(pub)
 	cmp = append(cmp, controlKey()...)
 	if bytes.Equal(cmp, lastPublished) && time.Since(lastPublishedAt) < time.Minute {
@@ -103,6 +104,7 @@ func publishToWebUI(t *Transmission, s *Status) {
 	}
 	pub.Updated = s.Updated.Truncate(time.Second)
 	pub.HandshakeAgo = s.HandshakeAgo
+	pub.RxBytes, pub.TxBytes = s.RxBytes, s.TxBytes
 	// The control key goes only into this file, which Transmission serves
 	// behind its own login: whoever can read it may use the controls. This
 	// is how the web UI signs in when the browser, not the page, holds

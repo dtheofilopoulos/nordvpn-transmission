@@ -12,6 +12,7 @@
 * **NordLynx (WireGuard)** with your NordVPN access token. No NordVPN app, and your password is never stored.
 * **P2P servers only**, in the country you choose or the fastest near you. A server that stops answering is noticed within a minute and replaced.
 * **Kill switch, two layers deep.** Whenever the VPN is down, through reboots, upgrades and a stopped helper, Transmission's traffic is blocked instead of leaking out of your normal connection.
+* **See what it's doing:** the server and its flag, how long you've been connected and how much has gone through the VPN.
 * **Protected means protected.** The status only says so when Transmission's own sockets are on the VPN, checked socket by socket, not just when the tunnel is up.
 * **Settings panel** in the DSM main menu, and status and controls in [Transmissionic](https://github.com/dtheofilopoulos/Transmissionic).
 * **Updates through Package Center**, without losing the VPN setting.
