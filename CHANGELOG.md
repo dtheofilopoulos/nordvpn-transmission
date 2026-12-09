@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.1
+- Fix: the firewall layer of the kill switch wasn't added on DSM (its iptables has no "comment" module), and the log repeated the error every 10 minutes. The routing kill switch was in place throughout
+
 ## 1.3.0
 - Fix: Transmission wasn't moved onto the VPN on DSM. Synology's package tool wasn't found under the boot service, so Transmission kept using the normal connection. It's now found wherever DSM keeps it
 - Fix: restarting or shutting down the NAS switched the VPN off, so Transmission started on the normal connection at the next boot. The VPN setting now only changes when you change it

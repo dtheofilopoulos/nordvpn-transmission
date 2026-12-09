@@ -523,41 +523,48 @@ func killSwitch() error {
 	return nil
 }
 
-var fwLoop = []string{"OUTPUT", "-o", "lo", "-s", tunAddr, "-m", "comment", "--comment", "nordvpnd loopback", "-j", "ACCEPT"}
+// No "-m comment" labels: DSM's iptables lacks that module. The rules are
+// recognised by their exact contents, which only this program uses.
+var fwLoop = []string{"OUTPUT", "-s", tunAddr, "-o", "lo", "-j", "ACCEPT"}
 
-var fwRule = []string{"OUTPUT", "-s", tunAddr, "!", "-o", ifName, "-m", "comment", "--comment", "nordvpnd kill switch", "-j", "DROP"}
+var fwRule = []string{"OUTPUT", "-s", tunAddr, "!", "-o", ifName, "-j", "DROP"}
 
 // firewall adds or removes the second layer of the kill switch. Loopback
-// traffic is allowed (Transmission talking to itself).
+// traffic is allowed (Transmission talking to itself). Each rule is checked
+// on its own, so none is ever added twice.
 func firewall(on bool) {
 	ipt := which("iptables")
 	if ipt == "iptables" {
 		return // not available; the routing rule still holds
 	}
-	check := append([]string{"-C"}, fwRule...)
-	_, err := run(ipt, check...)
-	present := err == nil
-	switch {
-	case on && !present:
+	has := func(rule []string) bool {
+		_, err := run(ipt, append([]string{"-C"}, rule...)...)
+		return err == nil
+	}
+	if on {
 		// At the top of OUTPUT, so no earlier ACCEPT rule can skip it; the
 		// loopback exception goes above it.
-		if _, err := run(ipt, append([]string{"-I", fwRule[0], "1"}, fwRule[1:]...)...); err != nil {
-			authLog("firewall layer of the kill switch not added: " + err.Error())
-			return
-		}
-		_, _ = run(ipt, append([]string{"-I", fwLoop[0], "1"}, fwLoop[1:]...)...)
-	case !on:
-		for i := 0; i < 4; i++ {
-			if _, err := run(ipt, append([]string{"-D"}, fwRule...)...); err != nil {
-				break
+		if !has(fwRule) {
+			if _, err := run(ipt, append([]string{"-I", fwRule[0], "1"}, fwRule[1:]...)...); err != nil {
+				authLog("firewall layer of the kill switch not added: " + firstLine(err.Error()))
+				return
 			}
 		}
-		for i := 0; i < 4; i++ {
-			if _, err := run(ipt, append([]string{"-D"}, fwLoop...)...); err != nil {
-				break
-			}
+		if !has(fwLoop) {
+			_, _ = run(ipt, append([]string{"-I", fwLoop[0], "1"}, fwLoop[1:]...)...)
+		}
+		return
+	}
+	for _, rule := range [][]string{fwRule, fwLoop} {
+		for i := 0; i < 4 && has(rule); i++ {
+			_, _ = run(ipt, append([]string{"-D"}, rule...)...)
 		}
 	}
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return s
 }
 
 func (t *Tunnel) setPeer(s Server) error {
