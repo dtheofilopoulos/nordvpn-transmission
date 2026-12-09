@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.3
+- New icon: the Transmissionic logo with a green VPN shield in its corner
+
 ## 1.3.2
 - Shows how long the VPN has been connected and how much has gone through it, and the server's country flag
 - The kill switch's firewall rules are checked one by one, so none is ever added twice
