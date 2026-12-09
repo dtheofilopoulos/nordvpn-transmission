@@ -407,17 +407,28 @@ func (e *rssEngine) check(d *daemon, force bool) {
 		items, err := fetchFeed(f.URL)
 		e.mu.Lock()
 		st.Checked = time.Now()
+		// Files are written only when something changed: a check that found
+		// nothing new doesn't touch the disk.
+		oldErr := st.Error
 		st.Error = ""
 		if err != nil {
 			st.Error = err.Error()
+			if st.Error != oldErr {
+				e.saveSeen()
+			}
 			e.mu.Unlock()
 			continue
 		}
+		changed := oldErr != "" || st.Items != len(items)
 		st.Items = len(items)
-		// First look at a feed: what's there now counts as seen.
-		_, known := e.seen[f.ID+"|"]
+		// First look at a feed: what's there now counts as seen. The marker
+		// is refreshed daily so the 90-day pruning keeps it.
+		marked, known := e.seen[f.ID+"|"]
 		first := !known
-		e.seen[f.ID+"|"] = time.Now().Unix() // marks the feed as read once
+		if first || time.Since(time.Unix(marked, 0)) > 24*time.Hour {
+			e.seen[f.ID+"|"] = time.Now().Unix()
+			changed = true
+		}
 		var todo []Item
 		for _, it := range items {
 			key := f.ID + "|" + it.GUID
@@ -425,6 +436,7 @@ func (e *rssEngine) check(d *daemon, force bool) {
 				continue
 			}
 			e.seen[key] = time.Now().Unix()
+			changed = true
 			if first {
 				continue
 			}
@@ -449,9 +461,11 @@ func (e *rssEngine) check(d *daemon, force bool) {
 			cfg, _ := loadConfig()
 			go logNotify(cfg, "download", "Added from "+f.Name, it.Title)
 		}
-		e.mu.Lock()
-		e.saveSeen()
-		e.mu.Unlock()
+		if changed || len(todo) > 0 {
+			e.mu.Lock()
+			e.saveSeen()
+			e.mu.Unlock()
+		}
 	}
 }
 

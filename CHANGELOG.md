@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.3
+- Lets the NAS's disks sleep: status files are written when something changes and otherwise every 10 minutes (was every minute), the 7-day history every 15 minutes, and RSS files only when a feed has something new
+- Much less work in the background: the tunnel's routing and firewall are checked in full once a minute (or straight away when something looks wrong), with quick in-process checks in between; Transmission's process is remembered instead of looked for among all processes every 5 seconds. About 70 commands a minute became about 15
+- A dead server is noticed sooner (about 40 seconds)
+- Finished downloads: only resume files that changed are read again
+- Fix: memory crept up over time (a cache of DSM sign-ins and others kept every old entry)
+
 ## 2.0.2
 - Fix: DNS and other traffic from Transmission's user still weren't sent through the VPN on DSM: its iptables can't match marks either. The rules now use only what DSM's firewall has (owner match, MARK, DNAT, SNAT), with the leak protection checked after routing by owner
 - Same logo as Transmissionic everywhere: Package Center, the main menu, the settings window and the website

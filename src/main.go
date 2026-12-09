@@ -61,6 +61,7 @@ const (
 	rulePrio  = "100" // ahead of other VPNs and DSM's own routing rules
 	mtu       = 1420
 	loopEvery = 5 * time.Second
+	fullEvery = time.Minute
 )
 
 var (
@@ -138,8 +139,10 @@ type Status struct {
 	Error        string   `json:"error,omitempty"`
 	Version      string   `json:"version"`
 	// What this helper offers beyond on/off and countries, for the web UI.
-	Features []string  `json:"features,omitempty"`
-	Updated  time.Time `json:"updated"`
+	Features []string `json:"features,omitempty"`
+	// Seconds between rewrites of an unchanged status file.
+	Heartbeat int       `json:"heartbeat,omitempty"`
+	Updated   time.Time `json:"updated"`
 }
 
 func loadConfig() (Config, error) {
@@ -169,19 +172,25 @@ var lastStatus struct {
 	at   time.Time
 }
 
-// writeStatus saves the status when something changed, and at least once a
-// minute (the web UI uses the time to tell whether the helper is running).
-// Not every 5 seconds: that would keep the NAS's disks from sleeping.
+// heartbeat is how often the status files are rewritten when nothing in them
+// changed; readers use it to tell whether the helper is still running. Ten
+// minutes lets the NAS's disks sleep (they stay awake while files on the
+// volume keep being written).
+const heartbeat = 10 * time.Minute
+
+// writeStatus saves the status when something changed, and once per
+// heartbeat otherwise.
 func writeStatus(s *Status) {
 	s.Version = version
 	s.Features = []string{"rss", "history", "notify", "webui-update"}
+	s.Heartbeat = int(heartbeat / time.Second)
 	s.Updated = time.Now().UTC()
 	cmp := *s
 	cmp.Updated = time.Time{}
 	cmp.HandshakeAgo = 0
 	cmp.RxBytes, cmp.TxBytes = 0, 0 // counters alone don't need a write
 	body, _ := json.Marshal(cmp)
-	if bytes.Equal(body, lastStatus.body) && time.Since(lastStatus.at) < time.Minute {
+	if bytes.Equal(body, lastStatus.body) && time.Since(lastStatus.at) < heartbeat {
 		return
 	}
 	lastStatus.body, lastStatus.at = body, time.Now()
@@ -212,19 +221,38 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, uid, gid int) e
 // short PATH that lacks /usr/syno/bin, so commands are looked up here.
 const sysPath = "/usr/syno/bin:/usr/syno/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// which finds a command in sysPath (or returns the name unchanged).
+// which finds a command in sysPath (or returns the name unchanged). Answers
+// are kept for 10 minutes: a tool installed meanwhile is found after that.
 func which(name string) string {
 	if strings.Contains(name, "/") {
 		return name
 	}
+	whichMu.Lock()
+	defer whichMu.Unlock()
+	if c, ok := whichCache[name]; ok && time.Since(c.at) < 10*time.Minute {
+		return c.path
+	}
+	found := name
 	for _, dir := range filepath.SplitList(sysPath) {
 		p := filepath.Join(dir, name)
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
-			return p
+			found = p
+			break
 		}
 	}
-	return name
+	whichCache[name] = whichHit{found, time.Now()}
+	return found
 }
+
+type whichHit struct {
+	path string
+	at   time.Time
+}
+
+var (
+	whichMu    sync.Mutex
+	whichCache = map[string]whichHit{}
+)
 
 func run(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -450,7 +478,12 @@ func ensureTunDevice() error {
 
 // up creates the device, the address and the routing that keeps
 // Transmission's traffic inside the tunnel (or nowhere).
-func (t *Tunnel) up(key string) error {
+func (t *Tunnel) up(key string, full bool) error {
+	// Between full checks: the device is there with its key, up and holding
+	// its address (checked in-process, no commands run).
+	if t.dev != nil && key == t.key && !full && linkReady() {
+		return nil
+	}
 	if t.dev == nil {
 		if err := ensureTunDevice(); err != nil {
 			return err
@@ -492,6 +525,21 @@ func (t *Tunnel) up(key string) error {
 	return routing()
 }
 
+// linkReady: the tunnel interface is up and has the tunnel address.
+func linkReady() bool {
+	ifc, err := net.InterfaceByName(ifName)
+	if err != nil || ifc.Flags&net.FlagUp == 0 {
+		return false
+	}
+	addrs, _ := ifc.Addrs()
+	for _, a := range addrs {
+		if strings.HasPrefix(a.String(), tunAddr+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 func routing() error {
 	// The kill switch goes first: once the address exists, Transmission can
 	// send from it, and those packets must already have nowhere else to go.
@@ -520,13 +568,21 @@ func routing() error {
 //   - a firewall rule drops anything from 10.5.0.2 that tries to leave by
 //     another interface, in case some other rule (another VPN, a multi-gateway
 //     setup) takes precedence over the routing rule.
+var ruleLineRe = regexp.MustCompile(`(?m)^(\d+):\s+from ` + regexp.QuoteMeta(tunAddr) + ` lookup ` + tableID)
+
+var (
+	dockerIDRe = regexp.MustCompile(`[0-9a-f]{64}`)
+	packageRe  = regexp.MustCompile(`/(?:@appstore|var/packages)/([^/]+)/`)
+	systemdRe  = regexp.MustCompile(`(?m)/system\.slice/([^/\s]+\.service)\s*$`)
+)
+
 func killSwitch() error {
 	out, err := ip("rule", "show")
 	if err != nil {
 		return err
 	}
 	have := false
-	for _, m := range regexp.MustCompile(`(?m)^(\d+):\s+from `+regexp.QuoteMeta(tunAddr)+` lookup `+tableID).FindAllStringSubmatch(out, -1) {
+	for _, m := range ruleLineRe.FindAllStringSubmatch(out, -1) {
 		if m[1] == rulePrio {
 			have = true
 		} else {
@@ -660,7 +716,7 @@ func (t *Tunnel) connect(cfg Config, abort func() bool) error {
 	if err != nil {
 		return err
 	}
-	if err := t.up(key); err != nil {
+	if err := t.up(key, true); err != nil {
 		return err
 	}
 	list, err := servers(cfg.Country)
@@ -707,6 +763,7 @@ func (t *Tunnel) connect(cfg Config, abort func() bool) error {
 		}
 		log.Printf("no answer from %s, trying another server", s.Hostname)
 		t.bad[s.Hostname] = time.Now()
+		pruneTimes(t.bad, 15*time.Minute)
 	}
 	t.server = nil
 	return errors.New("couldn't reach any NordVPN server")
@@ -794,6 +851,38 @@ func readProc(pid int, f string) string {
 	return string(b)
 }
 
+// findTransmission, remembered between full checks: while the same process
+// (same PID and start time) is running, nothing about it is looked up again.
+func (d *daemon) findTransmission(cfg Config, full bool) (*Transmission, error) {
+	if c := d.trCache; c != nil && !full && procStart(c.PID) == d.trStart && d.trStart != "" {
+		if cfg.SettingsPath == d.trCfgPath {
+			return c, nil
+		}
+	}
+	t, err := findTransmission(cfg)
+	d.trCache, d.trStart, d.trCfgPath = t, "", cfg.SettingsPath
+	if t != nil {
+		d.trStart = procStart(t.PID)
+		if d.lastPID != 0 && d.lastPID != t.PID {
+			d.forceFull = true // a new Transmission: check everything once more
+		}
+		d.lastPID = t.PID
+	}
+	return t, err
+}
+
+// procStart is a process's start time (field 22 of /proc/PID/stat), which
+// tells a reused PID apart from the original process.
+func procStart(pid int) string {
+	b := readProc(pid, "stat")
+	if i := strings.LastIndexByte(b, ')'); i > 0 {
+		if f := strings.Fields(b[i+1:]); len(f) > 19 {
+			return f[19]
+		}
+	}
+	return ""
+}
+
 func findTransmission(cfg Config) (*Transmission, error) {
 	entries, _ := os.ReadDir("/proc")
 	selfNet, _ := os.Readlink("/proc/self/ns/net")
@@ -832,15 +921,15 @@ func findTransmission(cfg Config) (*Transmission, error) {
 		t.SameNet = netns == selfNet
 
 		cg := readProc(pid, "cgroup")
-		if m := regexp.MustCompile(`[0-9a-f]{64}`).FindString(cg); m != "" && strings.Contains(cg, "docker") {
+		if m := dockerIDRe.FindString(cg); m != "" && strings.Contains(cg, "docker") {
 			t.Kind, t.Name = "docker", m[:12]
 			if src := dockerSource(t.Name, t.ConfigDir); src != "" {
 				t.HostDir = src
 			}
 		} else if exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); exe != "" {
-			if m := regexp.MustCompile(`/(?:@appstore|var/packages)/([^/]+)/`).FindStringSubmatch(exe); m != nil {
+			if m := packageRe.FindStringSubmatch(exe); m != nil {
 				t.Kind, t.Name = "package", m[1]
-			} else if m := regexp.MustCompile(`(?m)/system\.slice/([^/\s]+\.service)\s*$`).FindStringSubmatch(cg); m != nil {
+			} else if m := systemdRe.FindStringSubmatch(cg); m != nil {
 				t.Kind, t.Name = "systemd", m[1]
 			} else {
 				t.Kind = "process"
@@ -1233,6 +1322,17 @@ type daemon struct {
 	bindTries int
 	nextBind  time.Time
 
+	// Full checks (tunnel routing, firewall, rules, process scan) run once a
+	// minute, or straight away when something changed or looks wrong; the
+	// rounds in between only do cheap in-process checks.
+	fullAt    time.Time
+	forceFull bool
+	ksOK      bool // kill switch found in place at the last full check
+	trCache   *Transmission
+	trStart   string
+	trCfgPath string
+	lastPID   int
+
 	ur   userRoute // routing by Transmission's user
 	vw   vpnWatch  // VPN lost / back notifications
 	done doneWatch // finished downloads
@@ -1302,6 +1402,10 @@ func (d *daemon) bindOK() {
 func (d *daemon) step() {
 	s := &d.status
 	s.Error = ""
+	full := d.forceFull || time.Since(d.fullAt) >= fullEvery
+	if full {
+		d.fullAt, d.forceFull = time.Now(), false
+	}
 	cfg, on, cfgErr := d.wanted()
 	s.Enabled = on
 	s.Country = cfg.Country
@@ -1314,7 +1418,12 @@ func (d *daemon) step() {
 	if len(cfg.Token) >= 4 {
 		s.Account = "…" + cfg.Token[len(cfg.Token)-4:]
 	}
-	defer func() { s.KillSwitch = ruleExists() }()
+	defer func() {
+		if full {
+			d.ksOK = ruleExists()
+		}
+		s.KillSwitch = d.ksOK
+	}()
 	if d.reconnect.Swap(false) {
 		// Only "Switch server" skips the current server; a new country or
 		// account doesn't mean anything is wrong with it.
@@ -1328,9 +1437,10 @@ func (d *daemon) step() {
 		d.lastTry = time.Time{}
 		d.failStreak = 0
 		d.lastErr = ""
+		full = true
 	}
 
-	tr, trErr := findTransmission(cfg)
+	tr, trErr := d.findTransmission(cfg, full)
 	d.mu.Lock()
 	d.tr = tr
 	d.mu.Unlock()
@@ -1360,11 +1470,11 @@ func (d *daemon) step() {
 		} else {
 			d.bindOK()
 		}
-		if d.tun.dev != nil || ruleExists() {
+		if d.tun.dev != nil || (full && ruleExists()) {
 			log.Printf("stopping the tunnel")
 			d.tun.down()
 		}
-		d.ur.apply(-1)
+		d.ur.apply(-1, true)
 		s.UserRoute = ""
 		s.Connected, s.Secure, s.Server, s.ServerCity, s.ExitIP, s.Protected, s.HandshakeAgo = false, false, "", "", "", nil, 0
 		s.ConnectedSince, s.RxBytes, s.TxBytes, s.ServerCountry = nil, 0, 0, ""
@@ -1394,7 +1504,7 @@ func (d *daemon) step() {
 		_ = killSwitch()
 		return
 	}
-	if err := d.tun.up(key); err != nil {
+	if err := d.tun.up(key, full); err != nil {
 		s.Error = err.Error()
 		_ = killSwitch()
 		return
@@ -1431,7 +1541,7 @@ func (d *daemon) step() {
 	// trackers above all) through the tunnel as well.
 	if tr != nil && tr.SameNet {
 		if uid, err := procUID(tr.PID); err == nil {
-			d.ur.apply(uid)
+			d.ur.apply(uid, full)
 		}
 	}
 	s.UserRoute = "on"
@@ -1475,6 +1585,7 @@ func (d *daemon) step() {
 			d.failStreak = 0
 			d.lastErr = ""
 			d.tun.checked = time.Time{}
+			d.forceFull = true // check routing and rules on the next round
 		}
 		age = d.tun.handshakeAge()
 	}

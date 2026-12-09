@@ -131,7 +131,8 @@ func flagOf(cc string) string {
 
 type doneWatch struct {
 	mu    sync.Mutex
-	known map[string]bool // resume file -> complete when last seen
+	known map[string]bool      // resume file -> complete when last seen
+	mtime map[string]time.Time // resume file -> when it last changed (unchanged files aren't read again)
 	ready bool
 	since time.Time
 }
@@ -144,7 +145,7 @@ func (w *doneWatch) scan(dir string) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.known == nil {
-		w.known, w.since = map[string]bool{}, time.Now()
+		w.known, w.mtime, w.since = map[string]bool{}, map[string]time.Time{}, time.Now()
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*.resume"))
 	var done []string
@@ -155,6 +156,10 @@ func (w *doneWatch) scan(dir string) []string {
 		if err != nil || fi.Size() > 64<<20 {
 			continue
 		}
+		if _, seen := w.known[f]; seen && fi.ModTime().Equal(w.mtime[f]) {
+			continue // unchanged since the last look
+		}
+		w.mtime[f] = fi.ModTime()
 		b, err := os.ReadFile(f)
 		if err != nil {
 			continue
@@ -179,6 +184,7 @@ func (w *doneWatch) scan(dir string) []string {
 	for f := range w.known {
 		if !present[f] {
 			delete(w.known, f) // removed torrents
+			delete(w.mtime, f)
 		}
 	}
 	w.ready = true

@@ -158,7 +158,7 @@ func userRulesPresent(uid int) bool {
 
 // applyUserRoute keeps the layer in place for Transmission's user (or takes
 // it away when uid < 0). It returns why it couldn't, if it couldn't.
-func (u *userRoute) apply(uid int) {
+func (u *userRoute) apply(uid int, full bool) {
 	if os.Getenv("NORDVPND_NO_USER_ROUTE") != "" {
 		uid = -1
 	}
@@ -177,7 +177,7 @@ func (u *userRoute) apply(uid int) {
 		u.uid, u.why, u.checked = -1, "Transmission runs as root", true
 		return
 	}
-	if u.uid == uid && userRulesPresent(uid) {
+	if u.uid == uid && (!full || userRulesPresent(uid)) {
 		return
 	}
 	if u.uid < 0 && u.failedUID == uid && !u.failedAt.IsZero() && time.Since(u.failedAt) < 10*time.Minute {

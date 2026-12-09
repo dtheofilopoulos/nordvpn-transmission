@@ -100,7 +100,7 @@ func publishToWebUI(t *Transmission, s *Status) {
 	pub.Source = ""
 	cmp, _ := json.Marshal(pub)
 	cmp = append(cmp, controlKey()...)
-	if bytes.Equal(cmp, lastPublished) && time.Since(lastPublishedAt) < time.Minute {
+	if bytes.Equal(cmp, lastPublished) && time.Since(lastPublishedAt) < heartbeat {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
@@ -206,6 +206,8 @@ func (d *daemon) allowed(r *http.Request) bool {
 		auths.mu.Lock()
 		auths.ok[h] = time.Now().Add(time.Minute)
 		auths.good[h] = time.Now()
+		pruneTimes(auths.ok, 0)
+		pruneTimes(auths.good, time.Hour)
 		auths.mu.Unlock()
 		return true
 	}
@@ -1007,6 +1009,7 @@ func dsmAdmin(cookie, token, remote, server string) bool {
 	if isDSMAdmin(user) {
 		dsmAuth.Lock()
 		dsmAuth.ok[k] = time.Now().Add(10 * time.Minute)
+		pruneTimes(dsmAuth.ok, 0) // one entry per DSM session: drop the expired ones
 		dsmAuth.Unlock()
 		return true
 	}
@@ -1063,7 +1066,25 @@ func authLog(msg string) {
 		return
 	}
 	authLogged.Store(msg, time.Now())
+	authLogged.Range(func(k, v any) bool {
+		if time.Since(v.(time.Time)) > 24*time.Hour {
+			authLogged.Delete(k)
+		}
+		return true
+	})
 	log.Print(msg)
+}
+
+// pruneTimes drops entries that expired (maxAge 0: the value is an expiry
+// time) or are older than maxAge, so caches keyed by session don't grow for
+// as long as the helper runs.
+func pruneTimes(m map[string]time.Time, maxAge time.Duration) {
+	now := time.Now()
+	for k, t := range m {
+		if (maxAge == 0 && now.After(t)) || (maxAge > 0 && now.Sub(t) > maxAge) {
+			delete(m, k)
+		}
+	}
 }
 
 // cgiKey is shared with index.cgi through a file only the package user and
