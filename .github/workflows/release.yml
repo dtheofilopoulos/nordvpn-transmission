@@ -30,10 +30,13 @@ jobs:
           go-version: '1.24'
           cache: false
 
+      - name: Check and test
+        run: |
+          cd src && go mod tidy && go vet ./... && go test ./...
+
       - name: Build the package
         id: build
         run: |
-          (cd src && go mod tidy)
           SPK=$(./build.sh ${{ github.run_number }} | tail -1)
           VER=$(cat VERSION)-$(printf '%04d' ${{ github.run_number }})
           echo "spk=$SPK" >> "$GITHUB_OUTPUT"
@@ -52,7 +55,7 @@ jobs:
               gh release upload "$TAG" "${{ steps.build.outputs.spk }}" --clobber && break
             else
               gh release create "$TAG" "${{ steps.build.outputs.spk }}" \
-                --title "NordVPN for Transmission ${{ steps.build.outputs.version }}" \
+                --title "NordVPN Transmission ${{ steps.build.outputs.version }}" \
                 --notes "$NOTES" --latest && break
             fi
             [ $i = 3 ] && exit 1; sleep 20

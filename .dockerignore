@@ -1,3 +1,5 @@
 *
 !src
 !docker
+src/go.work
+src/go.work.sum

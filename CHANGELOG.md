@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.0
+- Fix: Transmission wasn't moved onto the VPN on DSM. Synology's package tool wasn't found under the boot service, so Transmission kept using the normal connection. It's now found wherever DSM keeps it
+- Fix: restarting or shutting down the NAS switched the VPN off, so Transmission started on the normal connection at the next boot. The VPN setting now only changes when you change it
+- Fix: during a Package Center update the helper could take the package for removed, give Transmission back its own connection and stop
+- Fix: a new access token kept using the old account's key until the helper restarted
+- Fix: changing the control port to one already in use left the control service on no port at all; it's now checked first
+- Fix: with DHT and µTP off, Transmission was restarted every few minutes; every restart is now limited and spaced out
+- Fix: the settings panel's log was empty, and the status file was rewritten every 5 seconds (keeping the disks awake)
+- Fix: the Docker image didn't start
+- Kill switch: set up before the VPN address exists, with a firewall layer behind the routing rule, at a priority other VPNs can't jump ahead of
+- "Protected" only when Transmission's own sockets are on the VPN, checked socket by socket
+- A dead server is noticed within a minute (it took up to five) and replaced
+- Damaged settings keep the kill switch and binding (fail closed), and the settings window can repair them
+- Other websites can't use the control service; Transmission's address whitelist applies to it too
+- Transmissionic can use the controls with the password the browser holds for Transmission, and opens the full settings already signed in
+- Transmission run as a systemd service is restarted onto the VPN automatically
+- Shorter name: NordVPN Transmission; the download is NordVPN_Transmission_<version>.spk
+- Supports every Intel/AMD Synology platform
+
 ## 1.2.10
 - Fix: the settings window could say you weren't signed in as an administrator when you were. It now checks your DSM sign-in the way DSM's own apps do
 - If access is still refused, the window and the log say why

@@ -18,6 +18,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -55,9 +57,8 @@ const (
 	lockPath  = "/run/nordvpnd.pid"
 	ifName    = "nordlynx"
 	tunAddr   = "10.5.0.2"
-	tunAddrHx = "0200050A" // 10.5.0.2 as it appears in /proc/net/tcp
 	tableID   = "51820"
-	rulePrio  = "10000"
+	rulePrio  = "100" // ahead of other VPNs and DSM's own routing rules
 	mtu       = 1420
 	loopEvery = 5 * time.Second
 )
@@ -101,12 +102,15 @@ type TrStatus struct {
 }
 
 type Status struct {
-	Enabled      bool      `json:"enabled"`
-	Country      string    `json:"country"`
-	KillSwitch   bool      `json:"kill_switch"`
-	APIPort      int       `json:"api_port,omitempty"`
-	Account      string    `json:"account,omitempty"`
-	Connected    bool      `json:"connected"`
+	Enabled    bool   `json:"enabled"`
+	Country    string `json:"country"`
+	KillSwitch bool   `json:"kill_switch"`
+	APIPort    int    `json:"api_port,omitempty"`
+	Account    string `json:"account,omitempty"`
+	Connected  bool   `json:"connected"`
+	// Secure: connected AND Transmission's own sockets are all on the tunnel.
+	// This is what "Protected" means in the settings window and the web UI.
+	Secure       bool      `json:"secure"`
 	Server       string    `json:"server,omitempty"`
 	ServerCity   string    `json:"server_city,omitempty"`
 	HandshakeAgo int64     `json:"last_handshake_seconds,omitempty"`
@@ -140,9 +144,25 @@ func packageInstalled() bool {
 	return err == nil || os.Getenv("NORDVPND_VARDIR") != ""
 }
 
+var lastStatus struct {
+	body []byte
+	at   time.Time
+}
+
+// writeStatus saves the status when something changed, and at least once a
+// minute (the web UI uses the time to tell whether the helper is running).
+// Not every 5 seconds: that would keep the NAS's disks from sleeping.
 func writeStatus(s *Status) {
 	s.Version = version
 	s.Updated = time.Now().UTC()
+	cmp := *s
+	cmp.Updated = time.Time{}
+	cmp.HandshakeAgo = 0
+	body, _ := json.Marshal(cmp)
+	if bytes.Equal(body, lastStatus.body) && time.Since(lastStatus.at) < time.Minute {
+		return
+	}
+	lastStatus.body, lastStatus.at = body, time.Now()
 	b, _ := json.MarshalIndent(s, "", "  ")
 	for _, dir := range []string{rootDir, varDir} {
 		if _, err := os.Stat(dir); err == nil {
@@ -166,9 +186,29 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, uid, gid int) e
 // ---------------------------------------------------------------------------
 // Shell helpers
 
+// sysPath is where DSM keeps its tools. systemd starts the helper with a
+// short PATH that lacks /usr/syno/bin, so commands are looked up here.
+const sysPath = "/usr/syno/bin:/usr/syno/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// which finds a command in sysPath (or returns the name unchanged).
+func which(name string) string {
+	if strings.Contains(name, "/") {
+		return name
+	}
+	for _, dir := range filepath.SplitList(sysPath) {
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+			return p
+		}
+	}
+	return name
+}
+
 func run(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "PATH=/usr/syno/bin:/usr/syno/sbin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, which(name), args...)
+	cmd.Env = append(os.Environ(), "PATH="+sysPath)
 	out, err := cmd.CombinedOutput()
 	s := strings.TrimSpace(string(out))
 	if err != nil {
@@ -214,9 +254,30 @@ func apiGet(path string, token string, out any) error {
 	return json.Unmarshal(body, out)
 }
 
+var keyMu sync.Mutex
+
+// forgetKey drops the stored NordLynx key, for example after a new token.
+func forgetKey() {
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	_ = os.Remove(keyPath)
+	_ = os.Remove(keyPath + ".token")
+}
+
+// privateKey returns the account's NordLynx key, fetched once and stored.
+// The key file remembers which token it came from, so a token change can't
+// be undone by a fetch that was already under way with the old one.
 func privateKey(token string) (string, error) {
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	tokTag := tokenTag(token)
 	if b, err := os.ReadFile(keyPath); err == nil && len(bytes.TrimSpace(b)) > 0 {
-		return string(bytes.TrimSpace(b)), nil
+		if t, err := os.ReadFile(keyPath + ".token"); err != nil || strings.TrimSpace(string(t)) == tokTag {
+			if err != nil {
+				_ = writeFileAtomic(keyPath+".token", []byte(tokTag+"\n"), 0600, 0, 0)
+			}
+			return string(bytes.TrimSpace(b)), nil
+		}
 	}
 	var cred struct {
 		Key string `json:"nordlynx_private_key"`
@@ -229,7 +290,14 @@ func privateKey(token string) (string, error) {
 	}
 	_ = os.MkdirAll(rootDir, 0700)
 	_ = writeFileAtomic(keyPath, []byte(cred.Key+"\n"), 0600, 0, 0)
+	_ = writeFileAtomic(keyPath+".token", []byte(tokTag+"\n"), 0600, 0, 0)
 	return cred.Key, nil
+}
+
+// tokenTag identifies a token without storing it.
+func tokenTag(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:8])
 }
 
 type Server struct {
@@ -325,6 +393,7 @@ func servers(country string) ([]Server, error) {
 
 type Tunnel struct {
 	dev     *device.Device
+	key     string
 	server  *Server
 	since   time.Time
 	bad     map[string]time.Time
@@ -382,13 +451,30 @@ func (t *Tunnel) up(key string) error {
 			dev.Close()
 			return err
 		}
-		t.dev = dev
+		t.dev, t.key = dev, key
 		t.server = nil
+	} else if key != t.key {
+		// A new access token (account): use its key from now on.
+		hk, err := b64hex(key)
+		if err != nil {
+			return err
+		}
+		if err := t.dev.IpcSet("private_key=" + hk + "\n"); err != nil {
+			return err
+		}
+		t.key = key
+		t.server = nil
+		log.Printf("using the new account's NordLynx key")
 	}
 	return routing()
 }
 
 func routing() error {
+	// The kill switch goes first: once the address exists, Transmission can
+	// send from it, and those packets must already have nowhere else to go.
+	if err := killSwitch(); err != nil {
+		return err
+	}
 	steps := [][]string{
 		{"addr", "replace", tunAddr + "/32", "dev", ifName},
 		{"link", "set", ifName, "mtu", strconv.Itoa(mtu), "up"},
@@ -400,21 +486,32 @@ func routing() error {
 			return err
 		}
 	}
-	if err := killSwitch(); err != nil {
-		return err
-	}
 	_ = os.WriteFile("/proc/sys/net/ipv4/conf/"+ifName+"/rp_filter", []byte("2"), 0644)
 	return nil
 }
 
 // killSwitch makes sure traffic from the tunnel address can only leave
-// through the tunnel. It stays in place even when this program stops.
+// through the tunnel. It stays in place even when this program stops:
+//   - a routing rule sends everything from 10.5.0.2 to its own table, whose
+//     last resort is a blackhole route;
+//   - a firewall rule drops anything from 10.5.0.2 that tries to leave by
+//     another interface, in case some other rule (another VPN, a multi-gateway
+//     setup) takes precedence over the routing rule.
 func killSwitch() error {
 	out, err := ip("rule", "show")
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(out, "from "+tunAddr+" lookup "+tableID) && !regexp.MustCompile(`from `+regexp.QuoteMeta(tunAddr)+` .*`+tableID).MatchString(out) {
+	have := false
+	for _, m := range regexp.MustCompile(`(?m)^(\d+):\s+from `+regexp.QuoteMeta(tunAddr)+` lookup `+tableID).FindAllStringSubmatch(out, -1) {
+		if m[1] == rulePrio {
+			have = true
+		} else {
+			// A rule from an older version, at another priority.
+			_, _ = ip("rule", "del", "priority", m[1], "from", tunAddr, "lookup", tableID)
+		}
+	}
+	if !have {
 		if _, err := ip("rule", "add", "from", tunAddr, "lookup", tableID, "priority", rulePrio); err != nil {
 			return err
 		}
@@ -422,7 +519,45 @@ func killSwitch() error {
 	if _, err := ip("route", "replace", "blackhole", "default", "metric", "1000", "table", tableID); err != nil {
 		return err
 	}
+	firewall(true)
 	return nil
+}
+
+var fwLoop = []string{"OUTPUT", "-o", "lo", "-s", tunAddr, "-m", "comment", "--comment", "nordvpnd loopback", "-j", "ACCEPT"}
+
+var fwRule = []string{"OUTPUT", "-s", tunAddr, "!", "-o", ifName, "-m", "comment", "--comment", "nordvpnd kill switch", "-j", "DROP"}
+
+// firewall adds or removes the second layer of the kill switch. Loopback
+// traffic is allowed (Transmission talking to itself).
+func firewall(on bool) {
+	ipt := which("iptables")
+	if ipt == "iptables" {
+		return // not available; the routing rule still holds
+	}
+	check := append([]string{"-C"}, fwRule...)
+	_, err := run(ipt, check...)
+	present := err == nil
+	switch {
+	case on && !present:
+		// At the top of OUTPUT, so no earlier ACCEPT rule can skip it; the
+		// loopback exception goes above it.
+		if _, err := run(ipt, append([]string{"-I", fwRule[0], "1"}, fwRule[1:]...)...); err != nil {
+			authLog("firewall layer of the kill switch not added: " + err.Error())
+			return
+		}
+		_, _ = run(ipt, append([]string{"-I", fwLoop[0], "1"}, fwLoop[1:]...)...)
+	case !on:
+		for i := 0; i < 4; i++ {
+			if _, err := run(ipt, append([]string{"-D"}, fwRule...)...); err != nil {
+				break
+			}
+		}
+		for i := 0; i < 4; i++ {
+			if _, err := run(ipt, append([]string{"-D"}, fwLoop...)...); err != nil {
+				break
+			}
+		}
+	}
 }
 
 func (t *Tunnel) setPeer(s Server) error {
@@ -465,7 +600,11 @@ func (t *Tunnel) handshakeAge() int64 {
 	return -1
 }
 
-func (t *Tunnel) connect(cfg Config) error {
+var errInterrupted = errors.New("interrupted by a new choice")
+
+// connect tries the recommended servers, best first. It gives up early when
+// abort reports that the user picked another country or server meanwhile.
+func (t *Tunnel) connect(cfg Config, abort func() bool) error {
 	key, err := privateKey(cfg.Token)
 	if err != nil {
 		return err
@@ -481,14 +620,29 @@ func (t *Tunnel) connect(cfg Config) error {
 		t.bad = map[string]time.Time{}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Load < list[j].Load })
+	// Every recommended server was unreachable recently: try them all again
+	// rather than give up (the problem was probably on this side).
+	usable := 0
+	for _, s := range list {
+		if when, ok := t.bad[s.Hostname]; !ok || time.Since(when) >= 15*time.Minute {
+			usable++
+		}
+	}
+	if usable == 0 {
+		t.bad = map[string]time.Time{}
+	}
 	for _, s := range list {
 		if when, ok := t.bad[s.Hostname]; ok && time.Since(when) < 15*time.Minute {
 			continue
 		}
+		if abort() {
+			t.server = nil
+			return errInterrupted
+		}
 		if err := t.setPeer(s); err != nil {
 			return err
 		}
-		for i := 0; i < 8 && wantedOn(); i++ {
+		for i := 0; i < 8 && !abort(); i++ {
 			if t.handshakeAge() >= 0 {
 				log.Printf("connected to %s (%s, load %d%%)", s.Hostname, s.City, s.Load)
 				return nil
@@ -514,6 +668,39 @@ func (t *Tunnel) down() {
 			break
 		}
 	}
+	firewall(false)
+}
+
+// probe opens a TCP connection to NordVPN's API through the tunnel: a quick
+// sign of life that doesn't wait for WireGuard's two-minute handshake timer.
+// A miss only counts when the API answers on the normal connection: if
+// NordVPN's API itself is down, the tunnel isn't to blame.
+func probe() bool {
+	u, err := url.Parse(apiBase)
+	if err != nil {
+		return true
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80"}[u.Scheme]
+		if port == "" {
+			port = "443"
+		}
+	}
+	addr := net.JoinHostPort(u.Hostname(), port)
+	dial := func(local net.Addr) bool {
+		d := &net.Dialer{Timeout: 8 * time.Second, LocalAddr: local}
+		c, err := d.Dial("tcp4", addr)
+		if err != nil {
+			return false
+		}
+		c.Close()
+		return true
+	}
+	if dial(&net.TCPAddr{IP: net.ParseIP(tunAddr)}) {
+		return true
+	}
+	return !dial(nil)
 }
 
 // exitCheck asks NordVPN, through the tunnel, which address it sees.
@@ -538,7 +725,7 @@ func exitCheck() (string, *bool) {
 
 type Transmission struct {
 	PID       int
-	Kind      string // package, docker, process, file
+	Kind      string // package, docker, systemd, process
 	Name      string // package name or container id
 	ConfigDir string // as seen by the daemon
 	Settings  string // path we can open while it runs
@@ -597,6 +784,8 @@ func findTransmission(cfg Config) (*Transmission, error) {
 		} else if exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); exe != "" {
 			if m := regexp.MustCompile(`/(?:@appstore|var/packages)/([^/]+)/`).FindStringSubmatch(exe); m != nil {
 				t.Kind, t.Name = "package", m[1]
+			} else if m := regexp.MustCompile(`(?m)/system\.slice/([^/\s]+\.service)\s*$`).FindStringSubmatch(cg); m != nil {
+				t.Kind, t.Name = "systemd", m[1]
 			} else {
 				t.Kind = "process"
 			}
@@ -610,14 +799,17 @@ func findTransmission(cfg Config) (*Transmission, error) {
 	return nil, errors.New("Transmission isn't running")
 }
 
-func dockerBin() string {
-	for _, p := range []string{"/usr/local/bin/docker", "/usr/bin/docker"} {
-		if _, err := os.Stat(p); err == nil {
+// rpcPort is Transmission's web interface port, from its settings.
+func (t *Transmission) rpcPort() string {
+	if st, err := readSettings(t.Settings); err == nil {
+		if p := str(st.m["rpc-port"]); p != "" {
 			return p
 		}
 	}
-	return "docker"
+	return "9091"
 }
+
+func dockerBin() string { return which("docker") }
 
 func dockerSource(id, dest string) string {
 	out, err := run(dockerBin(), "inspect", "-f", `{{range .Mounts}}{{.Destination}}|{{.Source}}{{"\n"}}{{end}}`, id)
@@ -637,31 +829,118 @@ func dockerSource(id, dest string) string {
 	return src
 }
 
-// boundToTunnel reports whether Transmission's TCP listener and its UDP
-// socket (uTP, DHT, UDP trackers) are both on 10.5.0.2.
-func boundToTunnel(pid int) bool {
-	for _, f := range []string{"net/tcp", "net/udp"} {
-		if !hasTunnelSocket(fmt.Sprintf("/proc/%d/%s", pid, f)) {
-			return false
+// boundToTunnel reports whether Transmission's own peer sockets are all on
+// 10.5.0.2: its TCP listener, and every UDP socket (uTP, DHT, UDP trackers).
+// Only sockets that belong to the Transmission process count. Its web
+// interface (rpc-port), loopback sockets and Local Peer Discovery (a LAN
+// multicast on port 6771, which Transmission always binds to every address)
+// are left out.
+func boundToTunnel(pid int, rpcPort string) (bool, string) {
+	mine := socketInodes(pid)
+	if len(mine) == 0 {
+		return false, ""
+	}
+	tunListen := false
+	for _, f := range []string{"tcp", "tcp6", "udp", "udp6"} {
+		for _, sk := range readSockets(fmt.Sprintf("/proc/%d/net/%s", pid, f)) {
+			if !mine[sk.inode] || sk.loopback || sk.connected {
+				continue // connected UDP sockets are lookups, not peer sockets
+			}
+			isTCP := strings.HasPrefix(f, "tcp")
+			if isTCP && sk.state != "0A" { // only listeners say where it binds
+				continue
+			}
+			if isTCP && strconv.Itoa(sk.port) == rpcPort {
+				continue
+			}
+			if !isTCP && sk.port == 6771 {
+				continue
+			}
+			if sk.addr == tunAddr {
+				if isTCP {
+					tunListen = true
+				}
+				continue
+			}
+			return false, fmt.Sprintf("%s port %d is on %s", strings.ToUpper(f[:3]), sk.port, sk.addr)
 		}
 	}
-	return true
+	if !tunListen {
+		return false, "no peer listener on the VPN address"
+	}
+	return true, ""
 }
 
-func hasTunnelSocket(path string) bool {
-	fh, err := os.Open(path)
+func socketInodes(pid int) map[string]bool {
+	out := map[string]bool{}
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	ents, err := os.ReadDir(dir)
 	if err != nil {
-		return false
+		return out
 	}
-	defer fh.Close()
-	sc := bufio.NewScanner(fh)
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) > 3 && strings.HasPrefix(fields[1], tunAddrHx+":") {
-			return true
+	for _, e := range ents {
+		l, err := os.Readlink(filepath.Join(dir, e.Name()))
+		if err == nil && strings.HasPrefix(l, "socket:[") {
+			out[strings.TrimSuffix(strings.TrimPrefix(l, "socket:["), "]")] = true
 		}
 	}
-	return false
+	return out
+}
+
+type sock struct {
+	addr      string
+	port      int
+	state     string
+	inode     string
+	loopback  bool
+	connected bool // has a remote address (UDP: a lookup socket)
+}
+
+func readSockets(path string) []sock {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer fh.Close()
+	var out []sock
+	sc := bufio.NewScanner(fh)
+	sc.Scan() // header
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) < 10 {
+			continue
+		}
+		hexAddr, hexPort, ok := strings.Cut(f[1], ":")
+		if !ok {
+			continue
+		}
+		port, _ := strconv.ParseUint(hexPort, 16, 16)
+		ip := procIP(hexAddr)
+		if ip == nil {
+			continue
+		}
+		remAddr, _, _ := strings.Cut(f[2], ":")
+		rem := procIP(remAddr)
+		out = append(out, sock{addr: ip.String(), port: int(port), state: f[3], inode: f[9], loopback: ip.IsLoopback(),
+			connected: rem != nil && !rem.IsUnspecified()})
+	}
+	return out
+}
+
+// procIP decodes an address from /proc/net/{tcp,udp}{,6} (little-endian words).
+func procIP(h string) net.IP {
+	b, err := hex.DecodeString(h)
+	if err != nil || (len(b) != 4 && len(b) != 16) {
+		return nil
+	}
+	ip := make(net.IP, len(b))
+	for i := 0; i < len(b); i += 4 {
+		ip[i], ip[i+1], ip[i+2], ip[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+	}
+	if v4 := ip.To4(); v4 != nil && len(b) == 16 && !ip.Equal(net.IPv6loopback) {
+		return v4 // ::ffff:a.b.c.d
+	}
+	return ip
 }
 
 type Settings struct {
@@ -730,6 +1009,14 @@ func (t *Transmission) restart(edit func(path string) error) error {
 		err := edit(hostSettings)
 		_, err2 := run("synopkg", "start", t.Name)
 		return errors.Join(err, err2)
+	case "systemd":
+		if _, err := run("systemctl", "stop", t.Name); err != nil {
+			return err
+		}
+		waitGone(t.PID)
+		err := edit(hostSettings)
+		_, err2 := run("systemctl", "start", t.Name)
+		return errors.Join(err, err2)
 	case "docker":
 		if t.HostDir == t.ConfigDir {
 			return errors.New("couldn't find the Transmission container's config folder on the NAS")
@@ -756,14 +1043,12 @@ func (t *Transmission) restart(edit func(path string) error) error {
 func (t *Transmission) canRestart() bool {
 	switch t.Kind {
 	case "package":
-		_, err := exec.LookPath("synopkg")
-		if err != nil {
-			_, err = os.Stat("/usr/syno/bin/synopkg")
-		}
-		return err == nil
+		return which("synopkg") != "synopkg"
 	case "docker":
 		_, err := os.Stat(dockerBin())
 		return err == nil
+	case "systemd":
+		return which("systemctl") != "systemctl"
 	}
 	return false
 }
@@ -782,11 +1067,17 @@ func bindTransmission(t *Transmission) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(backupPath); err != nil && str(cur.m["bind-address-ipv4"]) != tunAddr {
+	if _, err := os.Stat(backupPath); err != nil {
 		bk := map[string]any{"_kind": t.Kind, "_name": t.Name, "_settings": filepath.Join(t.HostDir, "settings.json")}
-		for _, k := range managed {
-			if v, ok := cur.m[k]; ok {
-				bk[k] = v
+		if str(cur.m["bind-address-ipv4"]) == tunAddr {
+			// Already on the tunnel address but the backup is gone (for
+			// example the NAS was reset): Transmission's defaults go back.
+			bk["bind-address-ipv4"], bk["bind-address-ipv6"] = "0.0.0.0", "::"
+		} else {
+			for _, k := range managed {
+				if v, ok := cur.m[k]; ok {
+					bk[k] = v
+				}
 			}
 		}
 		b, _ := json.MarshalIndent(bk, "", "  ")
@@ -851,6 +1142,11 @@ func restoreTransmission(t *Transmission) error {
 	} else {
 		log.Printf("restoring Transmission's own network settings")
 		if err := t.restart(edit); err != nil {
+			// The file is back to normal even if the restart complained:
+			// don't do it all again.
+			if cur, rerr := readSettings(filepath.Join(t.HostDir, "settings.json")); rerr == nil && str(cur.m["bind-address-ipv4"]) != tunAddr {
+				_ = os.Remove(backupPath)
+			}
 			return err
 		}
 	}
@@ -869,17 +1165,83 @@ type daemon struct {
 	avoidCur   atomic.Bool // ...and avoid the current one for a while (Switch server)
 	lastErr    string
 	tun        Tunnel
-	lastBind   time.Time
-	lastTry    time.Time
 	status     Status
 	failStreak int
+	lastTry    time.Time
+	lastProbe  time.Time
+	probeMiss  int
+
+	// Moving Transmission on and off the tunnel restarts it, so it is done
+	// with care: at most a few tries, then a pause, and errors stay visible.
+	bindErr   string
+	bindTries int
+	nextBind  time.Time
+
+	// While Package Center upgrades the package, its files (settings, state)
+	// briefly disappear. The last known values carry the helper through.
+	lastCfg   Config
+	lastOn    bool
+	lastSeen  time.Time
+	goneSince time.Time
+}
+
+// upgradeGrace is how long the package may be missing before the helper
+// treats it as uninstalled. An upgrade takes well under a minute.
+const upgradeGrace = 3 * time.Minute
+
+// wanted reads the configuration and on/off state, riding out the moment
+// during an upgrade when the package's files aren't there.
+func (d *daemon) wanted() (Config, bool, error) {
+	cfg, cfgErr := loadConfig()
+	_, stErr := os.Stat(filepath.Join(varDir, "state"))
+	present := packageInstalled() && cfgErr == nil && stErr == nil
+	if present {
+		d.lastCfg, d.lastOn, d.lastSeen = cfg, wantedOn(), time.Now()
+		d.goneSince = time.Time{}
+		return cfg, d.lastOn, nil
+	}
+	if d.goneSince.IsZero() {
+		d.goneSince = time.Now()
+	}
+	if !d.lastSeen.IsZero() && time.Since(d.goneSince) < upgradeGrace {
+		return d.lastCfg, d.lastOn, nil
+	}
+	if cfgErr != nil && !os.IsNotExist(cfgErr) {
+		// Damaged settings while the VPN is on: fail closed. The kill switch
+		// and Transmission's binding stay until the token is entered again.
+		cfgErr = fmt.Errorf("the settings file is damaged (%v). Enter your access token again in the settings window", cfgErr)
+		return d.lastCfg, wantedOn(), cfgErr
+	}
+	if cfgErr == nil && packageInstalled() {
+		return cfg, false, nil // installed, never switched on
+	}
+	return cfg, false, cfgErr
+}
+
+// packageGone: uninstalled for longer than an upgrade could explain.
+func (d *daemon) packageGone() bool {
+	return !packageInstalled() && !d.goneSince.IsZero() && time.Since(d.goneSince) > upgradeGrace
+}
+
+func (d *daemon) bindFailed(err error) {
+	d.bindTries++
+	d.bindErr = err.Error()
+	wait := time.Duration(d.bindTries*d.bindTries) * time.Minute // 1, 4, 9 min
+	if d.bindTries >= 4 {
+		wait = time.Hour
+	}
+	d.nextBind = time.Now().Add(wait)
+	log.Printf("%v (next try in %s)", err, wait.Round(time.Minute))
+}
+
+func (d *daemon) bindOK() {
+	d.bindTries, d.bindErr, d.nextBind = 0, "", time.Time{}
 }
 
 func (d *daemon) step() {
 	s := &d.status
 	s.Error = ""
-	cfg, cfgErr := loadConfig()
-	on := wantedOn() && packageInstalled() && cfgErr == nil && cfg.Token != ""
+	cfg, on, cfgErr := d.wanted()
 	s.Enabled = on
 	s.Country = cfg.Country
 	s.APIPort = apiPort(cfg)
@@ -888,18 +1250,19 @@ func (d *daemon) step() {
 		s.Account = "…" + cfg.Token[len(cfg.Token)-4:]
 	}
 	defer func() { s.KillSwitch = ruleExists() }()
-	if d.reconnect.Swap(false) && d.tun.server != nil {
-		if d.tun.bad == nil {
-			d.tun.bad = map[string]time.Time{}
-		}
+	if d.reconnect.Swap(false) {
 		// Only "Switch server" skips the current server; a new country or
 		// account doesn't mean anything is wrong with it.
-		if d.avoidCur.Swap(false) {
+		if d.avoidCur.Swap(false) && d.tun.server != nil {
+			if d.tun.bad == nil {
+				d.tun.bad = map[string]time.Time{}
+			}
 			d.tun.bad[d.tun.server.Hostname] = time.Now()
 		}
 		d.tun.server = nil
 		d.lastTry = time.Time{}
 		d.failStreak = 0
+		d.lastErr = ""
 	}
 
 	tr, trErr := findTransmission(cfg)
@@ -908,32 +1271,55 @@ func (d *daemon) step() {
 	d.mu.Unlock()
 	s.Transmission = TrStatus{}
 	if trErr == nil {
-		s.Transmission = TrStatus{Found: true, Kind: tr.Kind, Name: tr.Name, Bound: boundToTunnel(tr.PID)}
+		bound, why := boundToTunnel(tr.PID, tr.rpcPort())
+		s.Transmission = TrStatus{Found: true, Kind: tr.Kind, Name: tr.Name, Bound: bound}
 		if !tr.SameNet {
 			s.Transmission.Notice = "Transmission runs in its own network (for example a Docker bridge network), so it can't use the tunnel. Switch its container to the host network."
-		} else if !tr.canRestart() && !s.Transmission.Bound {
-			s.Transmission.Notice = "Transmission isn't a DSM package or container, so it can't be restarted automatically. Restart it once to move all of its traffic onto the VPN."
+		} else if on && !bound && !tr.canRestart() {
+			s.Transmission.Notice = "Transmission isn't a DSM package, container or system service, so it can't be restarted automatically, and until it restarts some of its traffic (uTP, DHT) still uses your own connection. Restart it once to move all of it onto the VPN."
+		} else if on && !bound && why != "" && d.bindTries > 0 {
+			s.Transmission.Notice = "Not on the VPN yet: " + why + "."
 		}
 	}
 
 	if !on {
+		d.lastTry = time.Time{}
 		if _, err := os.Stat(backupPath); err == nil {
-			if err := restoreTransmission(tr); err != nil {
-				s.Error = err.Error()
+			if time.Now().After(d.nextBind) {
+				if err := restoreTransmission(tr); err != nil {
+					d.bindFailed(fmt.Errorf("couldn't give Transmission its own network settings back: %v", err))
+				} else {
+					d.bindOK()
+				}
 			}
+		} else {
+			d.bindOK()
 		}
 		if d.tun.dev != nil || ruleExists() {
 			log.Printf("stopping the tunnel")
 			d.tun.down()
 		}
-		s.Connected, s.Server, s.ServerCity, s.ExitIP, s.Protected, s.HandshakeAgo = false, "", "", "", nil, 0
+		s.Connected, s.Secure, s.Server, s.ServerCity, s.ExitIP, s.Protected, s.HandshakeAgo = false, false, "", "", "", nil, 0
+		s.Error = d.bindErr
 		if cfgErr != nil && wantedOn() {
-			s.Error = "No settings found. Reinstall the package and enter your NordVPN access token."
+			s.Error = cfgErr.Error()
+			if os.IsNotExist(cfgErr) {
+				s.Error = "No settings found. Reinstall the package and enter your NordVPN access token."
+			}
 		}
 		return
 	}
 
 	// 1. Kill switch and tunnel address first, so nothing can leak.
+	if cfg.Token == "" || cfgErr != nil {
+		_ = killSwitch()
+		s.Error = "No NordVPN access token. Enter one in the settings window."
+		if cfgErr != nil {
+			s.Error = cfgErr.Error()
+		}
+		s.Connected, s.Secure = false, false
+		return
+	}
 	key, err := privateKey(cfg.Token)
 	if err != nil {
 		s.Error = err.Error()
@@ -942,21 +1328,32 @@ func (d *daemon) step() {
 	}
 	if err := d.tun.up(key); err != nil {
 		s.Error = err.Error()
+		_ = killSwitch()
 		return
 	}
 
-	// 2. Transmission onto the tunnel address.
+	// 2. Transmission onto the tunnel address. A package or container is
+	// restarted until every peer socket is on the tunnel; a bare process only
+	// gets its settings file changed.
 	if tr != nil && tr.SameNet {
 		cur, _ := readSettings(tr.Settings)
 		needsFile := cur != nil && str(cur.m["bind-address-ipv4"]) != tunAddr
-		// A package or container can be restarted until every socket is on
-		// the tunnel; a bare process only gets its settings file changed.
 		needsRebind := !s.Transmission.Bound && tr.canRestart()
-		if (needsFile || needsRebind) && time.Since(d.lastBind) > 3*time.Minute {
-			d.lastBind = time.Now()
+		if (needsFile || needsRebind) && time.Now().After(d.nextBind) {
 			if err := bindTransmission(tr); err != nil {
-				s.Error = "Couldn't move Transmission onto the VPN: " + err.Error()
+				d.bindFailed(fmt.Errorf("couldn't move Transmission onto the VPN: %v", err))
+			} else {
+				// Judged on a later round, once it has opened its sockets.
+				// Never more than a few restarts, then once an hour.
+				d.bindTries++
+				d.nextBind = time.Now().Add(time.Duration(d.bindTries) * time.Minute)
+				if d.bindTries >= 3 {
+					d.nextBind = time.Now().Add(time.Hour)
+				}
 			}
+		}
+		if s.Transmission.Bound && !needsFile {
+			d.bindOK()
 		}
 	} else if trErr != nil {
 		s.Transmission.Notice = "Transmission isn't running. It will be moved onto the VPN when it starts."
@@ -964,7 +1361,22 @@ func (d *daemon) step() {
 
 	// 3. A live connection to a P2P server.
 	age := d.tun.handshakeAge()
-	stale := d.tun.server == nil || (age < 0 && time.Since(d.tun.since) > 30*time.Second) || age > 300
+	// A healthy tunnel renews its handshake every two minutes (keepalives
+	// keep it busy); three minutes without one means the server is gone.
+	stale := d.tun.server == nil || (age < 0 && time.Since(d.tun.since) > 30*time.Second) || age > 180
+	// Between handshakes, a probe every 30 seconds notices a dead server
+	// within a minute; two misses in a row move to another server.
+	if !stale && d.tun.server != nil && age > 20 && time.Since(d.lastProbe) > 30*time.Second {
+		d.lastProbe = time.Now()
+		if probe() {
+			d.probeMiss = 0
+		} else if d.probeMiss++; d.probeMiss >= 2 {
+			log.Printf("%s stopped answering", d.tun.server.Hostname)
+			d.probeMiss = 0
+			stale = true
+			d.lastTry = time.Time{}
+		}
+	}
 	if stale && time.Since(d.lastTry) > backoff(d.failStreak) {
 		d.lastTry = time.Now()
 		if d.tun.server != nil {
@@ -973,7 +1385,9 @@ func (d *daemon) step() {
 			}
 			d.tun.bad[d.tun.server.Hostname] = time.Now()
 		}
-		if err := d.tun.connect(cfg); err != nil {
+		if err := d.tun.connect(cfg, d.reconnect.Load); errors.Is(err, errInterrupted) {
+			d.lastTry = time.Time{} // the new choice is handled straight away
+		} else if err != nil {
 			d.failStreak++
 			d.lastErr = err.Error()
 			log.Printf("connect: %v", err)
@@ -984,15 +1398,23 @@ func (d *daemon) step() {
 		}
 		age = d.tun.handshakeAge()
 	}
-	s.Connected = d.tun.server != nil && age >= 0 && age < 300
-	if !s.Connected && s.Error == "" {
+	s.Connected = d.tun.server != nil && age >= 0 && age <= 180
+	if !s.Connected {
 		s.Error = d.lastErr
+	}
+	if d.bindErr != "" {
+		s.Error = strings.TrimSpace(d.bindErr + ". " + s.Error)
 	}
 	if d.tun.server != nil {
 		s.Server, s.ServerCity = d.tun.server.Hostname, d.tun.server.City
+	} else {
+		s.Server, s.ServerCity = "", ""
 	}
 	s.HandshakeAgo = age
-	if s.Connected && time.Since(d.tun.checked) > 10*time.Minute {
+	s.Secure = s.Connected && s.Transmission.Found && s.Transmission.Bound
+	if !s.Connected {
+		s.ExitIP, s.Protected = "", nil
+	} else if time.Since(d.tun.checked) > 10*time.Minute {
 		d.tun.checked = time.Now()
 		s.ExitIP, s.Protected = exitCheck()
 	}
@@ -1005,7 +1427,11 @@ func backoff(n int) time.Duration {
 
 func ruleExists() bool {
 	out, err := ip("rule", "show")
-	return err == nil && strings.Contains(out, "from "+tunAddr)
+	if err != nil || !strings.Contains(out, "from "+tunAddr) {
+		return false
+	}
+	rt, err := ip("route", "show", "table", tableID)
+	return err == nil && strings.Contains(rt, "blackhole")
 }
 
 func runDaemon() error {
@@ -1023,14 +1449,15 @@ func runDaemon() error {
 	_ = lf.Truncate(0)
 	fmt.Fprintf(lf, "%d\n", os.Getpid())
 
-	rotateLog()
+	openLog()
 	log.Printf("nordvpnd %s started", version)
 	d := &daemon{wake: make(chan struct{}, 1)}
-	writePortFile(apiPort(mustConfig()))
+	port := apiPort(mustConfig())
+	writePortFile(port)
 	writeCGIKey()
-	if cfg, err := loadConfig(); err == nil || os.IsNotExist(err) {
-		go d.serveAPI(apiPort(cfg))
-	}
+	// Always serve: the settings window must work even when the settings
+	// file is missing or damaged, so the user can fix it there.
+	go d.serveAPI(port)
 	// Fetch NordVPN's country list early (it's large), so the web UI's
 	// country picker is filled straight away; refresh it daily.
 	go func() {
@@ -1074,15 +1501,23 @@ func runDaemon() error {
 			}
 		}
 		d.step()
+		// Reinstalling or upgrading the package replaces its files: keep the
+		// DSM window's port file and key in place.
+		ensurePortFile(apiPort(d.lastCfg))
+		ensureCGIKey()
+		rotateLogIfBig()
 		writeStatus(&d.status)
 		d.mu.Lock()
 		d.snap = d.status
 		d.mu.Unlock()
 		publishToWebUI(d.tr, &d.status)
-		if !packageInstalled() && d.tun.dev == nil && !ruleExists() {
+		if d.packageGone() && d.tun.dev == nil && !ruleExists() {
 			if _, err := os.Stat(backupPath); err != nil {
 				log.Printf("package removed; exiting")
 				publishToWebUI(d.tr, nil)
+				// The account's key and status go with the package.
+				forgetKey()
+				_ = os.Remove(filepath.Join(rootDir, "status.json"))
 				return nil
 			}
 		}
@@ -1101,9 +1536,30 @@ func runDaemon() error {
 	}
 }
 
-func rotateLog() {
+var logFile *os.File
+
+// openLog sends the log to /var/log/nordvpnd.log (which the settings window
+// shows) as well as to stderr (systemd's journal), starting a new file once
+// it passes 1 MB.
+func openLog() {
 	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 1<<20 {
 		_ = os.Rename(logPath, logPath+".1")
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	old := logFile
+	logFile = f
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	if old != nil {
+		old.Close()
+	}
+}
+
+func rotateLogIfBig() {
+	if fi, err := os.Stat(logPath); err != nil || fi.Size() > 1<<20 {
+		openLog()
 	}
 }
 
@@ -1111,13 +1567,13 @@ func startDetached() error {
 	if os.Geteuid() != 0 {
 		return errors.New("must run as root (use a Task Scheduler task with user root)")
 	}
-	exe, _ := os.Executable()
-	lf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
-	if err != nil {
-		return err
+	// The package path, not the resolved one, so root-helper.sh recognises
+	// the process.
+	exe := pkgDir + "/target/bin/nordvpnd"
+	if _, err := os.Stat(exe); err != nil {
+		exe, _ = os.Executable()
 	}
 	cmd := exec.Command(exe, "run")
-	cmd.Stdout, cmd.Stderr = lf, lf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err

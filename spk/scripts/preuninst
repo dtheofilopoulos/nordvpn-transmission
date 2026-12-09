@@ -3,7 +3,7 @@
 # An upgrade isn't a removal: keep the VPN setting (preupgrade saved it).
 [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && exit 0
 # Ask the helper to give Transmission its own network settings back.
-echo off > "$VAR/state" 2>/dev/null
+set_state off 2>/dev/null
 if helper_running; then
     i=0
     while [ $i -lt 30 ]; do

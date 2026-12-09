@@ -3,10 +3,10 @@
 mkdir -p "$VAR"
 # Keep the existing token on upgrades, when the wizard doesn't ask for it.
 if [ -n "$wizard_token" ] || [ ! -f "$VAR/config.json" ]; then
-    token=$(printf '%s' "$wizard_token" | tr -d '"\\ \r\n')
+    token=$(printf '%s' "$wizard_token" | tr -cd 'A-Za-z0-9_-')
     country=$(printf '%s' "$wizard_country" | tr -cd 'A-Za-z' | tr 'a-z' 'A-Z' | cut -c1-2)
     port=$(printf '%s' "$wizard_api_port" | tr -cd '0-9')
-    [ -n "$port" ] || port=9095
+    { [ -n "$port" ] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ]; } 2>/dev/null || port=9095
     umask 077
     printf '{\n  "token": "%s",\n  "country": "%s",\n  "api_port": %s\n}\n' "$token" "$country" "$port" > "$VAR/config.json"
     chmod 600 "$VAR/config.json"

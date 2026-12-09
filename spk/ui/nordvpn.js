@@ -1,4 +1,4 @@
-// DSM window for NordVPN for Transmission: an ExtJS app window that shows
+// DSM window for NordVPN Transmission: an ExtJS app window that shows
 // the settings page (index.html, served by DSM) in a frame. Since DSM 7.2 a
 // plain "legacy" entry opens in a browser tab without the DSM session.
 Ext.ns("SYNO.SDS.NordVPNTransmission");

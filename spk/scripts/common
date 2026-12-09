@@ -5,3 +5,13 @@ helper_running() {
     pid=$(cat /run/nordvpnd.pid 2>/dev/null)
     [ -n "$pid" ] && [ -d "/proc/$pid" ]
 }
+# Writes the on/off state in one step, so the helper never reads it half-written.
+set_state() {
+    printf '%s\n' "$1" > "$VAR/state.tmp" && mv -f "$VAR/state.tmp" "$VAR/state"
+}
+# True while the NAS is shutting down or rebooting.
+system_stopping() {
+    st=$(systemctl is-system-running 2>/dev/null)
+    [ "$st" = stopping ] && return 0
+    systemctl list-jobs 2>/dev/null | grep -Eq '(shutdown|reboot|poweroff|halt)\.target'
+}

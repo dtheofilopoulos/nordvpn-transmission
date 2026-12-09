@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +77,7 @@ var panelHTML []byte
 var iconPNG []byte
 
 var lastPublished []byte
+var lastPublishedAt time.Time
 
 // publishToWebUI writes vpn.json for the web UI; nil removes it.
 func publishToWebUI(t *Transmission, s *Status) {
@@ -89,13 +92,25 @@ func publishToWebUI(t *Transmission, s *Status) {
 		return
 	}
 	pub := *s
-	pub.Updated = s.Updated.Truncate(time.Second)
-	b, _ := json.Marshal(pub)
-	if bytes.Equal(b, lastPublished) {
+	pub.Updated = time.Time{}
+	pub.HandshakeAgo = 0
+	cmp, _ := json.Marshal(pub)
+	cmp = append(cmp, controlKey()...)
+	if bytes.Equal(cmp, lastPublished) && time.Since(lastPublishedAt) < time.Minute {
 		if _, err := os.Stat(path); err == nil {
 			return
 		}
 	}
+	pub.Updated = s.Updated.Truncate(time.Second)
+	pub.HandshakeAgo = s.HandshakeAgo
+	// The control key goes only into this file, which Transmission serves
+	// behind its own login: whoever can read it may use the controls. This
+	// is how the web UI signs in when the browser, not the page, holds
+	// Transmission's password.
+	b, _ := json.Marshal(struct {
+		Status
+		ControlKey string `json:"control_key"`
+	}{pub, controlKey()})
 	uid, gid := -1, -1
 	if fi, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
@@ -103,18 +118,19 @@ func publishToWebUI(t *Transmission, s *Status) {
 		}
 	}
 	if err := writeFileAtomic(path, b, 0644, uid, gid); err == nil {
-		lastPublished = b
+		lastPublished, lastPublishedAt = cmp, time.Now()
 	}
 }
 
 // ---------------------------------------------------------------------------
 
 type authCache struct {
-	mu sync.Mutex
-	ok map[string]time.Time
+	mu   sync.Mutex
+	ok   map[string]time.Time // accepted, no need to ask again until then
+	good map[string]time.Time // last time Transmission accepted it
 }
 
-var auths = &authCache{ok: map[string]time.Time{}}
+var auths = &authCache{ok: map[string]time.Time{}, good: map[string]time.Time{}}
 
 // allowed asks Transmission whether it accepts this request's login.
 func (d *daemon) allowed(r *http.Request) bool {
@@ -127,7 +143,7 @@ func (d *daemon) allowed(r *http.Request) bool {
 		}
 		// index.cgi ran DSM's own sign-in check inside the page request and
 		// proves it with the key only it and this helper can read.
-		if u, k := r.Header.Get("X-Dsm-User"), r.Header.Get("X-Dsm-Key"); u != "" && k != "" && k == cgiKey() {
+		if u, k := r.Header.Get("X-Dsm-User"), r.Header.Get("X-Dsm-Key"); u != "" && k != "" && subtle.ConstantTimeCompare([]byte(k), []byte(cgiKey())) == 1 {
 			if isDSMAdmin(u) {
 				return true
 			}
@@ -144,6 +160,14 @@ func (d *daemon) allowed(r *http.Request) bool {
 		authLog("settings window refused: " + why)
 		return false
 	}
+	// Transmission's own address whitelist applies here too.
+	if !d.whitelisted(r) {
+		authLog("control service: " + r.RemoteAddr + " isn't in Transmission's rpc-whitelist")
+		return false
+	}
+	if k := r.Header.Get("X-Vpn-Key"); k != "" && validControlKey(k) {
+		return true
+	}
 	h := r.Header.Get("Authorization")
 	auths.mu.Lock()
 	if exp, ok := auths.ok[h]; ok && time.Now().Before(exp) {
@@ -152,41 +176,171 @@ func (d *daemon) allowed(r *http.Request) bool {
 	}
 	auths.mu.Unlock()
 
-	d.mu.Lock()
-	t := d.tr
-	d.mu.Unlock()
-	if t == nil {
+	rpc := d.rpcURL()
+	if rpc == "" {
 		return false
 	}
-	st, err := readSettings(t.Settings)
-	if err != nil {
-		return false
-	}
-	port := str(st.m["rpc-port"])
-	if port == "" {
-		port = "9091"
-	}
-	base := str(st.m["rpc-url"])
-	if base == "" {
-		base = "/transmission/"
-	}
-	req, _ := http.NewRequest("POST", "http://127.0.0.1:"+port+strings.TrimSuffix(base, "/")+"/rpc", strings.NewReader(`{"method":"session-get","arguments":{"fields":["version"]}}`))
+	req, _ := http.NewRequest("POST", rpc, strings.NewReader(`{"method":"session-get","arguments":{"fields":["version"]}}`))
 	if h != "" {
 		req.Header.Set("Authorization", h)
 	}
 	c := &http.Client{Timeout: 5 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
+		// Transmission is restarting (for example being moved onto the
+		// VPN): a login it accepted within the last hour still counts.
+		auths.mu.Lock()
+		defer auths.mu.Unlock()
+		if seen, ok := auths.good[h]; ok && time.Since(seen) < time.Hour {
+			return true
+		}
 		return false
 	}
 	resp.Body.Close()
 	if resp.StatusCode == 200 || resp.StatusCode == 409 {
 		auths.mu.Lock()
 		auths.ok[h] = time.Now().Add(time.Minute)
+		auths.good[h] = time.Now()
 		auths.mu.Unlock()
 		return true
 	}
 	return false
+}
+
+// The control key: random, renewed daily; the previous one stays valid for
+// a day so open pages keep working across the change.
+var ctlKey struct {
+	sync.Mutex
+	cur, prev string
+	at        time.Time
+}
+
+func controlKey() string {
+	ctlKey.Lock()
+	defer ctlKey.Unlock()
+	if ctlKey.cur == "" || time.Since(ctlKey.at) > 24*time.Hour {
+		b := make([]byte, 24)
+		if _, err := rand.Read(b); err != nil {
+			return ctlKey.cur
+		}
+		ctlKey.prev, ctlKey.cur, ctlKey.at = ctlKey.cur, hex.EncodeToString(b), time.Now()
+	}
+	return ctlKey.cur
+}
+
+func validControlKey(k string) bool {
+	cur := controlKey()
+	ctlKey.Lock()
+	prev := ctlKey.prev
+	ctlKey.Unlock()
+	return subtle.ConstantTimeCompare([]byte(k), []byte(cur)) == 1 ||
+		(prev != "" && subtle.ConstantTimeCompare([]byte(k), []byte(prev)) == 1)
+}
+
+func transmissionUp(rpc string) bool {
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Post(rpc, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return true
+}
+
+// whitelisted applies Transmission's rpc-whitelist (when it's on) to the
+// request's address. Requests from the NAS itself (a login proxy) pass, as
+// they do in Transmission.
+func (d *daemon) whitelisted(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	d.mu.Lock()
+	t := d.tr
+	d.mu.Unlock()
+	if t == nil {
+		return true
+	}
+	st, err := readSettings(t.Settings)
+	if err != nil {
+		return true
+	}
+	if v := str(st.m["rpc-whitelist-enabled"]); v != "true" {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	for _, pat := range strings.FieldsFunc(str(st.m["rpc-whitelist"]), func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if wildcardMatch(strings.ToLower(pat), strings.ToLower(ip.String())) {
+			return true
+		}
+	}
+	return false
+}
+
+// wildcardMatch: Transmission's whitelist patterns, where * matches anything
+// and ? one character (for example 192.168.*.*).
+func wildcardMatch(pat, s string) bool {
+	if pat == "" {
+		return s == ""
+	}
+	switch pat[0] {
+	case '*':
+		for i := 0; i <= len(s); i++ {
+			if wildcardMatch(pat[1:], s[i:]) {
+				return true
+			}
+		}
+		return false
+	case '?':
+		return s != "" && wildcardMatch(pat[1:], s[1:])
+	}
+	return s != "" && pat[0] == s[0] && wildcardMatch(pat[1:], s[1:])
+}
+
+var lastRPC struct {
+	sync.Mutex
+	url string
+}
+
+// rpcURL is Transmission's RPC address on this machine. The last one seen is
+// kept, so a login check doesn't fail while Transmission restarts or its
+// settings file is being rewritten.
+func (d *daemon) rpcURL() string {
+	d.mu.Lock()
+	t := d.tr
+	d.mu.Unlock()
+	if t == nil {
+		t, _ = findTransmission(mustConfig())
+	}
+	if t != nil {
+		if st, err := readSettings(t.Settings); err == nil {
+			port := str(st.m["rpc-port"])
+			if port == "" {
+				port = "9091"
+			}
+			base := str(st.m["rpc-url"])
+			if base == "" {
+				base = "/transmission/"
+			}
+			u := "http://127.0.0.1:" + port + strings.TrimSuffix(base, "/") + "/rpc"
+			lastRPC.Lock()
+			lastRPC.url = u
+			lastRPC.Unlock()
+			return u
+		}
+	}
+	lastRPC.Lock()
+	defer lastRPC.Unlock()
+	return lastRPC.url
 }
 
 func (d *daemon) kick() {
@@ -233,29 +387,85 @@ func setEnabled(on bool) error {
 	if on {
 		v = "on"
 	}
-	return os.WriteFile(filepath.Join(varDir, "state"), []byte(v+"\n"), 0644)
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	// Atomic, and owned by the package user, so Package Center's own Start
+	// and Stop (which run as that user) can still change it.
+	uid, gid := varOwner()
+	return writeFileAtomic(filepath.Join(varDir, "state"), []byte(v+"\n"), 0644, uid, gid)
+}
+
+func varOwner() (int, int) {
+	if fi, err := os.Stat(varDir); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			return int(st.Uid), int(st.Gid)
+		}
+	}
+	return -1, -1
 }
 
 var ccRe = regexp.MustCompile(`^([A-Z]{2})?$`)
 
+// NordVPN access tokens are long hexadecimal strings.
+var tokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]{20,256}$`)
+
 var srvMu sync.Mutex
 var curSrv *http.Server
+var curPort int
 
-// serveAPI starts (or moves) the control service to port.
+// serveAPI starts the control service on port, retrying while the port is
+// taken (for example by a program that hasn't released it yet at boot).
 func (d *daemon) serveAPI(port int) {
+	for {
+		ln, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+		if err == nil {
+			d.serveOn(ln)
+			return
+		}
+		authLog(fmt.Sprintf("control service: %v; retrying (the settings window and web UI controls need it)", err))
+		time.Sleep(30 * time.Second)
+		srvMu.Lock()
+		moved := curSrv != nil
+		srvMu.Unlock()
+		if moved {
+			return
+		}
+	}
+}
+
+// serveOn moves the control service to a listener that is already open, so
+// a port change can't leave it listening nowhere.
+func (d *daemon) serveOn(ln net.Listener) {
+	srv := &http.Server{Handler: d.routes(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	srvMu.Lock()
-	if curSrv != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = curSrv.Shutdown(ctx)
-		cancel()
-	}
-	srv := &http.Server{Addr: ":" + strconv.Itoa(port), Handler: d.routes(), ReadHeaderTimeout: 10 * time.Second}
+	old := curSrv
 	curSrv = srv
+	curPort, _ = strconv.Atoi(portOf(ln.Addr()))
 	srvMu.Unlock()
-	log.Printf("control service and settings panel on port %d", port)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Printf("control service: %v (the web UI can show the VPN but not change it)", err)
+	if old != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = old.Shutdown(ctx)
+		}()
 	}
+	log.Printf("control service and settings panel on port %s", portOf(ln.Addr()))
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		log.Printf("control service stopped: %v", err)
+	}
+}
+
+func portOfHost(h string) string {
+	_, p, err := net.SplitHostPort(h)
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+func portOf(a net.Addr) string {
+	_, p, _ := net.SplitHostPort(a.String())
+	return p
 }
 
 func (d *daemon) routes() http.Handler {
@@ -268,11 +478,17 @@ func (d *daemon) routes() http.Handler {
 	}
 	guard := func(method string, h func(http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			// Only pages from this NAS may use the service from a browser:
+			// another website must not be able to switch the VPN off.
+			if !sameSite(r) {
+				reply(w, 403, map[string]string{"error": "requests from other websites aren't allowed"})
+				return
+			}
 			if o := r.Header.Get("Origin"); o != "" {
 				w.Header().Set("Access-Control-Allow-Origin", o)
 				w.Header().Set("Vary", "Origin")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Vpn-Key")
 				w.Header().Set("Access-Control-Max-Age", "600")
 				if r.Header.Get("Access-Control-Request-Private-Network") == "true" {
 					w.Header().Set("Access-Control-Allow-Private-Network", "true")
@@ -286,8 +502,16 @@ func (d *daemon) routes() http.Handler {
 				reply(w, 405, map[string]string{"error": "method not allowed"})
 				return
 			}
+			// JSON only: a plain HTML form on another site can't send it.
+			if method == "POST" && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+				reply(w, 415, map[string]string{"error": "send JSON (Content-Type: application/json)"})
+				return
+			}
 			if !d.allowed(r) {
 				msg := "Transmission didn't accept this login"
+				if d.rpcURL() == "" || !transmissionUp(d.rpcURL()) {
+					msg = "Transmission isn't answering right now (it may be restarting). Try again in a moment."
+				}
 				if r.Header.Get("X-Dsm-Cookie") != "" || r.Header.Get("X-Dsm-User") != "" {
 					msg = dsmRefusal(r)
 				}
@@ -363,36 +587,57 @@ func (d *daemon) routes() http.Handler {
 			return
 		}
 		newPort := 0
+		var newLn net.Listener
+		if in.APIPort != nil {
+			if *in.APIPort < 1024 || *in.APIPort > 65535 {
+				reply(w, 400, map[string]string{"error": "use a port between 1024 and 65535"})
+				return
+			}
+			srvMu.Lock()
+			cur := curPort
+			srvMu.Unlock()
+			if cur != *in.APIPort {
+				ln, err := net.Listen("tcp", ":"+strconv.Itoa(*in.APIPort))
+				if err != nil {
+					reply(w, 400, map[string]string{"error": fmt.Sprintf("port %d is already in use on the NAS; pick another", *in.APIPort)})
+					return
+				}
+				newLn = ln
+			}
+		}
 		err := updateConfig(func(m map[string]any) error {
 			if in.Token != nil {
 				t := strings.TrimSpace(*in.Token)
-				if len(t) < 20 || strings.ContainsAny(t, "\"\\ ") {
+				if !tokenRe.MatchString(t) {
 					return fmt.Errorf("that doesn't look like a NordVPN access token")
 				}
 				m["token"] = t
 			}
 			if in.APIPort != nil {
-				if *in.APIPort < 1024 || *in.APIPort > 65535 {
-					return fmt.Errorf("use a port between 1024 and 65535")
-				}
 				m["api_port"] = *in.APIPort
 				newPort = *in.APIPort
 			}
 			return nil
 		})
 		if err != nil {
+			if newLn != nil {
+				newLn.Close()
+			}
 			reply(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
 		if in.Token != nil {
-			_ = os.Remove(keyPath) // the NordLynx key belongs to the account
+			forgetKey() // the NordLynx key belongs to the account
 			d.reconnect.Store(true)
 			log.Printf("access token replaced")
 		}
 		reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
 		if newPort > 0 {
 			writePortFile(newPort)
-			go func() { time.Sleep(500 * time.Millisecond); d.serveAPI(newPort) }()
+			log.Printf("control port changed to %d", newPort)
+		}
+		if newLn != nil {
+			go func() { time.Sleep(300 * time.Millisecond); d.serveOn(newLn) }()
 		}
 		d.kick()
 	}))
@@ -404,46 +649,111 @@ func (d *daemon) routes() http.Handler {
 		}
 		reply(w, 200, map[string]any{"lines": lines})
 	}))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
+	// The settings page: at / on its own port, and at /vpn/ for a login
+	// proxy that forwards /vpn/ (Transmissionic's "All settings" link).
+	// The page itself holds no data: it loads without a login, and its
+	// requests sign in with the control key from the link (Transmissionic's
+	// "All settings") or, failing that, through login below.
+	page := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" && r.URL.Path != "/vpn/" && r.URL.Path != "/vpn" {
 			http.NotFound(w, r)
 			return
 		}
-		if !d.allowed(r) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="NordVPN for Transmission (use your Transmission login)", charset="UTF-8"`)
-			http.Error(w, "Sign in with your Transmission login.", 401)
+		if r.URL.Path == "/vpn" {
+			http.Redirect(w, r, "/vpn/", http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		_, _ = w.Write(panelHTML)
-	})
-	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+	}
+	// login asks the browser for Transmission's login, then goes back to the
+	// page; the browser then sends it with every request to this port.
+	login := func(w http.ResponseWriter, r *http.Request) {
+		if !sameSite(r) || !d.allowed(r) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="NordVPN Transmission (use your Transmission login)", charset="UTF-8"`)
+			http.Error(w, "Sign in with your Transmission login.", 401)
+			return
+		}
+		http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "login"), http.StatusFound)
+	}
+	mux.HandleFunc("/login", login)
+	mux.HandleFunc("/vpn/login", login)
+	mux.HandleFunc("/", page)
+	mux.HandleFunc("/vpn/", page)
+	mux.HandleFunc("/vpn", page)
+	icon := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "max-age=86400")
 		_, _ = w.Write(iconPNG)
-	})
+	}
+	mux.HandleFunc("/icon.png", icon)
+	mux.HandleFunc("/vpn/icon.png", icon)
 	return mux
 }
 
+// sameSite reports whether a request comes from a page of this NAS (or from
+// a program, which sends no browser headers). Browsers say where a request
+// comes from in Sec-Fetch-Site; older ones only send Origin, whose host must
+// then be the one the request went to.
+func sameSite(r *http.Request) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "same-site", "none":
+		return true
+	case "cross-site":
+		return false
+	}
+	o := r.Header.Get("Origin")
+	if o == "" || o == "null" && r.Method == "GET" {
+		return true
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if strings.EqualFold(u.Hostname(), host) {
+		return true
+	}
+	// Through a proxy on the NAS itself the Host is the proxy's backend
+	// address; the browser's Origin is then the proxy's own address.
+	rh, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip := net.ParseIP(rh); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+var cfgMu sync.Mutex
+
 func updateConfig(change func(map[string]any) error) error {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
 	path := filepath.Join(varDir, "config.json")
 	b, err := os.ReadFile(path)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	m := map[string]any{}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.UseNumber()
-	if err := dec.Decode(&m); err != nil {
-		return err
+	if len(bytes.TrimSpace(b)) > 0 {
+		if err := dec.Decode(&m); err != nil {
+			// Damaged: start again from what this change sets, so the
+			// settings window can repair it.
+			log.Printf("settings file was damaged (%v); writing a new one", err)
+			m = map[string]any{}
+		}
 	}
 	if err := change(m); err != nil {
 		return err
 	}
 	out, _ := json.MarshalIndent(m, "", "  ")
-	uid, gid := -1, -1
+	uid, gid := varOwner()
 	mode := os.FileMode(0600)
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
@@ -457,6 +767,24 @@ func updateConfig(change func(map[string]any) error) error {
 func mustConfig() Config {
 	c, _ := loadConfig()
 	return c
+}
+
+// ensurePortFile rewrites the port file if it's missing or different.
+func ensurePortFile(port int) {
+	b, err := os.ReadFile(pkgDir + "/target/ui/port")
+	if err != nil || strings.TrimSpace(string(b)) != strconv.Itoa(port) {
+		writePortFile(port)
+	}
+}
+
+// ensureCGIKey writes a new key if the file went missing.
+func ensureCGIKey() {
+	b, err := os.ReadFile(filepath.Join(varDir, "cgi.key"))
+	if err != nil || strings.TrimSpace(string(b)) != cgiKey() {
+		if _, err := os.Stat(varDir); err == nil {
+			writeCGIKey()
+		}
+	}
 }
 
 // writePortFile tells the DSM window's index.cgi where the helper listens.
@@ -483,7 +811,9 @@ func dsmAdmin(cookie, token, remote, server string) bool {
 		return true
 	}
 	dsmAuth.Unlock()
-	cmd := exec.Command("/usr/syno/synoman/webman/modules/authenticate.cgi")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/syno/synoman/webman/modules/authenticate.cgi")
 	cmd.Env = []string{
 		"HTTP_COOKIE=" + cookie,
 		"HTTP_X_SYNO_TOKEN=" + token,
@@ -543,7 +873,7 @@ func isDSMAdmin(user string) bool {
 		}
 	}
 	// Directory (LDAP/AD) users and other setups /etc/group doesn't list
-	if out, err := exec.Command("id", "-Gn", user).Output(); err == nil {
+	if out, err := exec.Command(which("id"), "-Gn", user).Output(); err == nil {
 		for _, g := range strings.Fields(string(out)) {
 			if g == "administrators" {
 				return true

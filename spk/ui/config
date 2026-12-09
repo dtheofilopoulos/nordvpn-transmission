@@ -2,7 +2,7 @@
     "nordvpn.js": {
         "SYNO.SDS.NordVPNTransmission.Instance": {
             "type": "app",
-            "title": "NordVPN for Transmission",
+            "title": "NordVPN Transmission",
             "desc": "Settings and status of the VPN for Transmission",
             "icon": "images/nordvpn_{0}.png",
             "version": "@VERSION@",
@@ -14,7 +14,7 @@
         },
         "SYNO.SDS.NordVPNTransmission.Window": {
             "type": "lib",
-            "title": "NordVPN for Transmission",
+            "title": "NordVPN Transmission",
             "icon": "images/nordvpn_{0}.png",
             "depend": []
         }

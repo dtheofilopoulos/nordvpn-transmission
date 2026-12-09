@@ -19,7 +19,7 @@ tar -C stage/pkg --owner=0 --group=0 -czf stage/spk/package.tgz .
 cp -r spk/scripts spk/conf spk/WIZARD_UIFILES spk/PACKAGE_ICON.PNG spk/PACKAGE_ICON_256.PNG LICENSE stage/spk/
 SUM=$(md5sum stage/spk/package.tgz | cut -d' ' -f1)
 sed -e "s/@VERSION@/$VER-$BUILD/" -e "s/@CHECKSUM@/$SUM/" spk/INFO.in > stage/spk/INFO
-SPK="out/NordVPNTransmission-$VER-$BUILD.spk"
+SPK="out/NordVPN_Transmission_$VER-$BUILD.spk"
 tar -C stage/spk --owner=0 --group=0 --format=gnu -cf "$SPK" \
     INFO package.tgz scripts conf WIZARD_UIFILES PACKAGE_ICON.PNG PACKAGE_ICON_256.PNG LICENSE
 echo "$SPK"

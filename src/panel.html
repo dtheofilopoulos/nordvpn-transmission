@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NordVPN for Transmission</title>
+<title>NordVPN Transmission</title>
 <link rel="icon" href="icon.png">
 <style>
   :root {
@@ -80,7 +80,7 @@
 <main>
   <header>
     <img src="icon.png" alt="">
-    <h1>NordVPN for Transmission</h1>
+    <h1>NordVPN Transmission</h1>
     <span class="pill" id="pill"><i></i><span id="pillText">Loading…</span></span>
   </header>
 
@@ -176,7 +176,17 @@ let busy = false;
 // index.cgi; on the helper's own port it talks to the helper directly.
 const IN_DSM = location.pathname.indexOf("/webman/3rdparty/") >= 0;
 if (IN_DSM) document.body.classList.add("in-dsm");
-const url = (p) => IN_DSM ? "index.cgi?p=" + encodeURIComponent(p) : p;
+// Outside DSM the page is served at / (its own port) or /vpn/ (through a
+// login proxy that forwards /vpn/); either way the API is at /vpn/....
+const url = (p) => IN_DSM ? "index.cgi?p=" + encodeURIComponent(p) : "/" + p;
+// Opened from Transmissionic: its control key comes in the link (#k=...).
+const KEY = (() => {
+  const m = /[#&]k=([0-9a-f]+)/.exec(location.hash);
+  try {
+    if (m) { sessionStorage.setItem("vpnKey", m[1]); history.replaceState(null, "", location.pathname); }
+    return sessionStorage.getItem("vpnKey") || "";
+  } catch (e) { return m ? m[1] : ""; }
+})();
 function synoToken() {
   try { const t = window.parent.SYNO.SDS.Session.SynoToken; if (t) return t; } catch (e) {}
   const m = location.hash.match(/[#&]t=([^&]+)/);
@@ -190,6 +200,7 @@ function toast(msg) {
 async function api(path, body) {
   const headers = { "Content-Type": "application/json" };
   if (IN_DSM) headers["X-SYNO-TOKEN"] = synoToken();
+  else if (KEY) headers["X-Vpn-Key"] = KEY;
   const opt = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
   const r = await fetch(url(path), Object.assign({ credentials: "same-origin", cache: "no-store" }, opt));
   let status = r.status;
@@ -199,6 +210,12 @@ async function api(path, body) {
     status = j.status; j = j.body || {};
   }
   j = j || {};
+  if (status === 401 && !IN_DSM) {
+    // No (valid) key: sign in with Transmission's login once.
+    try { sessionStorage.removeItem("vpnKey"); } catch (e) {}
+    location.href = location.pathname.replace(/[^/]*$/, "") + "login";
+    throw new Error("Signing in…");
+  }
   if (status === 401) throw new Error(j.error || "Sign in to DSM as an administrator to use these settings.");
   if (status < 200 || status >= 300) throw new Error(j.error === "helper_down" ? HELPER_DOWN : (j.error || ("HTTP " + status)));
   return j;
@@ -211,8 +228,14 @@ function ago(s) {
 }
 function render(s) {
   const pill = $("pill");
-  pill.className = "pill " + (!s.enabled ? "" : s.connected ? "ok" : "bad");
-  $("pillText").textContent = !s.enabled ? "Off" : s.connected ? "Protected" : (s.kill_switch ? "Blocked, reconnecting" : "Connecting");
+  // "Protected" only when the tunnel is up AND Transmission's own sockets are
+  // on it; connected alone isn't enough.
+  const secure = s.secure !== undefined ? s.secure : (s.connected && s.transmission && s.transmission.bound);
+  pill.className = "pill " + (!s.enabled ? "" : secure ? "ok" : (s.connected ? "warn" : "bad"));
+  $("pillText").textContent = !s.enabled ? "Off"
+    : secure ? "Protected"
+    : s.connected ? (s.transmission && s.transmission.found ? "Moving Transmission onto the VPN" : "Connected, waiting for Transmission")
+    : (s.kill_switch ? "Blocked, reconnecting" : "Connecting");
   if (!busy) {
     $("enabled").checked = !!s.enabled;
     if (document.activeElement !== $("country")) $("country").value = s.country || "";
@@ -223,11 +246,11 @@ function render(s) {
   $("hs").textContent = s.enabled ? ago(s.last_handshake_seconds) : "–";
   $("trBound").textContent = !s.transmission.found ? "Transmission isn't running" : s.transmission.bound ? "Yes" : (s.enabled ? "Not yet" : "No");
   $("ks").textContent = s.kill_switch ? "On" : "Off";
-  $("trKind").textContent = s.transmission.found ? ({ package: "DSM package", docker: "Docker container", process: "Program" }[s.transmission.kind] || s.transmission.kind) + (s.transmission.name ? " · " + s.transmission.name : "") : "–";
+  $("trKind").textContent = s.transmission.found ? ({ package: "DSM package", docker: "Docker container", systemd: "System service", process: "Program" }[s.transmission.kind] || s.transmission.kind) + (s.transmission.name ? " · " + s.transmission.name : "") : "–";
   $("trNotice").hidden = !s.transmission.notice; $("trNotice").textContent = s.transmission.notice || "";
   $("error").hidden = !s.error; $("error").textContent = s.error || "";
   // Account: one clear state instead of a half-filled form
-  const rejected = /token/i.test(s.error || "") && !s.connected;
+  const rejected = /rejected the access token/i.test(s.error || "") && !s.connected;
   const badge = $("tokenBadge");
   badge.hidden = false;
   if (rejected) { badge.className = "badge bad"; badge.textContent = "Token rejected"; }
@@ -271,6 +294,7 @@ $("saveToken").onclick = () => {
 };
 $("savePort").onclick = () => {
   const p = parseInt($("port").value, 10);
+  if (!(p >= 1024 && p <= 65535)) return toast("Use a port between 1024 and 65535");
   act(async () => {
     await api("vpn/settings", { api_port: p });
     editor("port", false);

@@ -1,15 +1,23 @@
 #!/bin/sh
 . "$(dirname "$0")/common"
-# During an upgrade DSM stops the old version and starts the new one. Keep
-# the VPN setting: the helper switches to the new version, briefly drops the
-# tunnel (the kill switch holds) and reconnects if the VPN was on.
-if [ "$SYNOPKG_PKG_STATUS" = "UPGRADE" ] && { [ "$1" = start ] || [ "$1" = stop ]; }; then
-    log "Package $1 during upgrade; the VPN setting is kept"
-    exit 0
+# The VPN setting changes only when you start or stop the package yourself.
+# DSM also runs "stop" and "start" when it upgrades the package, and when the
+# NAS shuts down and boots. Switching the VPN off then would let Transmission
+# start on your own connection at the next boot, before the VPN is back.
+if [ "$1" = start ] || [ "$1" = stop ]; then
+    case "$SYNOPKG_PKG_STATUS" in
+        UPGRADE)
+            log "Package $1 during upgrade; the VPN setting is kept"
+            exit 0 ;;
+    esac
+    if [ "$1" = stop ] && system_stopping; then
+        log "NAS shutting down; the VPN setting is kept"
+        exit 0
+    fi
 fi
 case "$1" in
     start)
-        echo on > "$VAR/state"
+        set_state on
         if helper_running; then
             log "VPN requested; the helper is connecting"
         else
@@ -18,7 +26,7 @@ case "$1" in
         exit 0
         ;;
     stop)
-        echo off > "$VAR/state"
+        set_state off
         log "VPN stopped; Transmission gets its own network settings back"
         exit 0
         ;;
