@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2
+- Fix: DNS and other traffic from Transmission's user still weren't sent through the VPN on DSM: its iptables can't match marks either. The rules now use only what DSM's firewall has (owner match, MARK, DNAT, SNAT), with the leak protection checked after routing by owner
+- Same logo as Transmissionic everywhere: Package Center, the main menu, the settings window and the website
+
 ## 2.0.1
 - Fix: DNS and other traffic from Transmission's user weren't sent through the VPN on DSM: its iptables has no CONNMARK. The rules no longer need it
 - If DSM's firewall can't do it after all, the panel says which feature is missing in a short line (details in the log), and it's retried every 10 minutes instead of every few seconds

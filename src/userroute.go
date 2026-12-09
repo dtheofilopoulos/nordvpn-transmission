@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ const (
 	fwMark   = "0x5182"
 	markPrio = "99" // just ahead of the source rule (100)
 	userCh   = "NORDVPND"
+	userOut  = "NORDVPND_OUT" // after routing: what the user may send where
 )
 
 // NordVPN's DNS servers, reached through the tunnel.
@@ -70,29 +72,39 @@ func userRules(uid int) []fwCmd {
 	u := strconv.Itoa(uid)
 	var r []fwCmd
 	add := func(args ...string) { r = append(r, fwCmd{ipt, args}) }
-	// mangle: mark the user's packets for the tunnel: DNS always (it follows
-	// its redirect to NordVPN), everything else unless it's for the home
-	// network. Every packet is marked, not just a connection's first: the
-	// owner match sees them all, and DSM's iptables has no CONNMARK to
-	// remember a mark per connection.
+	// Only features DSM's iptables (1.8.3, legacy) has: the owner match, the
+	// MARK target, DNAT and SNAT. No CONNMARK, no conntrack, no mark match.
+	//
+	// mangle OUTPUT: mark the user's packets for the tunnel, so the fwmark
+	// rule routes them there. DNS is marked first and stays marked (MARK
+	// doesn't end the chain), so it follows its redirect to NordVPN even when
+	// it was meant for a resolver on the home network; other traffic for the
+	// home network returns unmarked.
 	add("-t", "mangle", "-A", userCh, "-s", tunAddr, "-j", "RETURN") // already on the tunnel
 	add("-t", "mangle", "-A", userCh, "-p", "udp", "--dport", "53", "-j", "MARK", "--set-mark", fwMark)
 	add("-t", "mangle", "-A", userCh, "-p", "tcp", "--dport", "53", "-j", "MARK", "--set-mark", fwMark)
-	add("-t", "mangle", "-A", userCh, "-m", "mark", "--mark", fwMark, "-j", "RETURN")
 	for _, n := range privateNets {
 		add("-t", "mangle", "-A", userCh, "-d", n, "-j", "RETURN")
 	}
 	add("-t", "mangle", "-A", userCh, "-j", "MARK", "--set-mark", fwMark)
 	add("-t", "mangle", "-A", "OUTPUT", "-m", "owner", "--uid-owner", u, "-j", userCh)
-	// nat: the user's DNS goes to NordVPN; marked packets leave as 10.5.0.2.
+	// nat: the user's DNS goes to NordVPN; whatever leaves through the tunnel
+	// leaves as the tunnel's address.
 	add("-t", "nat", "-A", userCh, "-p", "udp", "--dport", "53", "-j", "DNAT", "--to-destination", nordDNS[0])
 	add("-t", "nat", "-A", userCh, "-p", "tcp", "--dport", "53", "-j", "DNAT", "--to-destination", nordDNS[0])
 	add("-t", "nat", "-A", "OUTPUT", "-m", "owner", "--uid-owner", u, "-j", userCh)
-	add("-t", "nat", "-A", "POSTROUTING", "-o", ifName, "-m", "mark", "--mark", fwMark, "-j", "SNAT", "--to-source", tunAddr)
-	// Marked traffic only ever leaves through the tunnel. Checked after
-	// routing (POSTROUTING): in OUTPUT the firewall still sees the interface
-	// chosen before the mark re-routed the packet.
-	add("-t", "mangle", "-A", "POSTROUTING", "-m", "mark", "--mark", fwMark, "!", "-o", ifName, "-j", "DROP")
+	add("-t", "nat", "-A", "POSTROUTING", "-o", ifName, "!", "-s", tunAddr, "-j", "SNAT", "--to-source", tunAddr)
+	// After routing, the user's packets may only go into the tunnel, to the
+	// home network or to the NAS itself: anything else would be a leak.
+	// (POSTROUTING: in OUTPUT the firewall still sees the interface chosen
+	// before the mark re-routed the packet.)
+	add("-t", "mangle", "-A", userOut, "-o", ifName, "-j", "RETURN")
+	add("-t", "mangle", "-A", userOut, "-o", "lo", "-j", "RETURN")
+	for _, n := range privateNets {
+		add("-t", "mangle", "-A", userOut, "-d", n, "-j", "RETURN")
+	}
+	add("-t", "mangle", "-A", userOut, "-j", "DROP")
+	add("-t", "mangle", "-A", "POSTROUTING", "-m", "owner", "--uid-owner", u, "-j", userOut)
 	// IPv6: the tunnel is IPv4 only; the user may only talk to itself.
 	if ip6 := which("ip6tables"); ip6 != "ip6tables" {
 		r = append(r, fwCmd{ip6, []string{"-t", "filter", "-A", userCh, "-o", "lo", "-j", "RETURN"}})
@@ -113,13 +125,17 @@ func removeUserRules() {
 			out, _ := run(bin, "-t", table, "-S")
 			for _, line := range strings.Split(out, "\n") {
 				f := strings.Fields(line)
-				if len(f) > 2 && f[0] == "-A" && (strings.Contains(line, "-j "+userCh) ||
-					(f[1] == "POSTROUTING" && strings.Contains(line, "--mark "+fwMark))) {
+				if len(f) > 2 && f[0] == "-A" && f[1] != userCh && f[1] != userOut && (strings.Contains(line, "-j "+userCh) ||
+					strings.Contains(line, "-j "+userOut) ||
+					(f[1] == "POSTROUTING" && strings.Contains(line, "--mark "+fwMark)) ||
+					(f[1] == "POSTROUTING" && strings.Contains(line, "-o "+ifName) && strings.Contains(line, "--to-source "+tunAddr))) {
 					_, _ = run(bin, append([]string{"-t", table, "-D"}, f[1:]...)...)
 				}
 			}
-			_, _ = run(bin, "-t", table, "-F", userCh)
-			_, _ = run(bin, "-t", table, "-X", userCh)
+			for _, ch := range []string{userCh, userOut} {
+				_, _ = run(bin, "-t", table, "-F", ch)
+				_, _ = run(bin, "-t", table, "-X", ch)
+			}
 		}
 	}
 	for i := 0; i < 4; i++ {
@@ -174,9 +190,9 @@ func (u *userRoute) apply(uid int) {
 	removeUserRules()
 	err := func() error {
 		ipt := which("iptables")
-		for _, t := range []string{"mangle", "nat"} {
-			if _, err := run(ipt, "-t", t, "-N", userCh); err != nil {
-				return fmt.Errorf("%s table: %v", t, firstLine(err.Error()))
+		for _, tc := range [][2]string{{"mangle", userCh}, {"nat", userCh}, {"mangle", userOut}} {
+			if _, err := run(ipt, "-t", tc[0], "-N", tc[1]); err != nil {
+				return fmt.Errorf("%s table: %v", tc[0], firstLine(err.Error()))
 			}
 		}
 		if ip6 := which("ip6tables"); ip6 != "ip6tables" {
@@ -217,14 +233,15 @@ func (u *userRoute) apply(uid int) {
 // firewallWhy turns an iptables error into a short reason for the panel;
 // the full error goes to the log.
 func firewallWhy(e string) string {
-	for _, m := range []struct{ key, name string }{
-		{"owner", "owner"}, {"--uid-owner", "owner"}, {"MARK", "MARK"}, {"mark", "mark"},
-		{"DNAT", "DNAT"}, {"SNAT", "SNAT"}, {"nat", "NAT"}, {"mangle", "mangle"},
-	} {
-		if strings.Contains(e, m.key) && (strings.Contains(e, "unknown") || strings.Contains(e, "No chain") ||
-			strings.Contains(e, "not found") || strings.Contains(e, "Couldn't load") || strings.Contains(e, "can't initialize")) {
-			return "DSM's firewall lacks the " + m.name + " feature this needs (details in the log)"
-		}
+	// iptables names what it couldn't load: "Couldn't load match `owner'",
+	// "Couldn't load target `MARK'", "unknown option \"--set-mark\"".
+	if m := whyRe.FindStringSubmatch(e); m != nil {
+		return "DSM's firewall lacks the " + m[2] + " " + m[1] + " this needs (details in the log)"
+	}
+	if strings.Contains(e, "nat") && strings.Contains(e, "table") {
+		return "DSM's firewall has no NAT table, which this needs (details in the log)"
 	}
 	return "DSM's firewall refused a rule (details in the log)"
 }
+
+var whyRe = regexp.MustCompile("Couldn't load (match|target) [`'\"]?([A-Za-z0-9_]+)")
