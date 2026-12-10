@@ -38,8 +38,9 @@ type WebUIState struct {
 }
 
 type webuiUpdater struct {
-	mu sync.Mutex
-	st WebUIState
+	mu         sync.Mutex
+	st         WebUIState
+	restoreTry time.Time // last automatic reinstall (tried at most every 30 minutes)
 }
 
 var webui = &webuiUpdater{}
@@ -284,4 +285,103 @@ func ownerOf(p string) (int, int) {
 		}
 	}
 	return -1, -1
+}
+
+// --- keeping Transmissionic after Transmission updates -------------------------
+
+// A Transmission package update replaces its web folder, Transmissionic and
+// everything next to it included. The helper notices within a minute and
+// installs Transmissionic again, if it's in use here: it remembers seeing it
+// (in its own folder, which updates don't touch), or DSM's Task Scheduler
+// has a Transmissionic updater task.
+
+func webuiMarker() string { return filepath.Join(rootDir, "webui-in-use") }
+
+var schedulerDB = "/usr/syno/etc/esynoscheduler/esynoscheduler.db"
+
+func schedulerHasUpdater() bool {
+	b, err := os.ReadFile(schedulerDB)
+	if err != nil {
+		return false
+	}
+	s := strings.ToLower(string(b))
+	return strings.Contains(s, "webui-updater") || strings.Contains(s, "transmissionic")
+}
+
+func isTransmissionic(dir string) (bool, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "index.html"))
+	if err != nil {
+		return false, err
+	}
+	return strings.Contains(strings.ToLower(string(b)), "transmissionic"), nil
+}
+
+// keep checks the web folder and puts Transmissionic back when needed.
+func (u *webuiUpdater) keep(dir string) {
+	if dir == "" {
+		return
+	}
+	ours, err := isTransmissionic(dir)
+	if err != nil {
+		return
+	}
+	if ours {
+		if _, err := os.Stat(webuiMarker()); os.IsNotExist(err) {
+			_ = os.MkdirAll(rootDir, 0700)
+			_ = os.WriteFile(webuiMarker(), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0600)
+		}
+		return
+	}
+	if _, err := os.Stat(dir + ".keep-original"); err == nil {
+		return // the original web UI was put back on purpose
+	}
+	_, err = os.Stat(webuiMarker())
+	if err != nil && !schedulerHasUpdater() {
+		return // Transmissionic isn't used here
+	}
+	u.mu.Lock()
+	recent := !u.restoreTry.IsZero() && time.Since(u.restoreTry) < 30*time.Minute
+	if u.st.Running || recent {
+		u.mu.Unlock()
+		return
+	}
+	u.restoreTry = time.Now()
+	u.mu.Unlock()
+	log.Printf("Transmission's web folder has its own web UI again (a Transmission update?): installing Transmissionic")
+	// The stock UI there now is the new Transmission's: that's the one to keep
+	// as the original, not the old copy.
+	_ = os.RemoveAll(dir + ".original")
+	if err := u.start(dir); err != nil {
+		log.Printf("couldn't start installing Transmissionic: %v", err)
+		return
+	}
+	go func() {
+		for i := 0; i < 600; i++ {
+			time.Sleep(time.Second)
+			if s := u.state(""); !s.Running {
+				cfg, _ := loadConfig()
+				if s.Error == "" {
+					restoredNotify(cfg, "download", "Transmissionic is back", "Transmission was updated and replaced its web UI; Transmissionic "+s.Latest+" is installed again.")
+				} else {
+					log.Printf("reinstalling Transmissionic failed: %s (trying again in 30 minutes)", s.Error)
+				}
+				return
+			}
+		}
+	}()
+}
+
+// restoredNotify is replaced in tests (no real notifications from them).
+var restoredNotify = logNotify
+
+func (d *daemon) watchWebUI() {
+	time.Sleep(45 * time.Second)
+	for {
+		if cfg, err := loadConfig(); err == nil {
+			if t, err := findTransmission(cfg); err == nil && t != nil {
+				webui.keep(webDir(t))
+			}
+		}
+		time.Sleep(time.Minute)
+	}
 }

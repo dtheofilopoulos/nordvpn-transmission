@@ -1664,6 +1664,7 @@ func runDaemon() error {
 	go d.watchDownloads()
 	go d.runRSS()
 	go d.runAutomation()
+	go d.watchWebUI()
 	if os.Getenv("NORDVPND_VARDIR") == "" {
 		go watchSource()
 	}

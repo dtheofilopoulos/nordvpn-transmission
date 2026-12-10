@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1
+- Transmissionic survives Transmission updates: a Transmission package update replaces its web folder, and the helper now puts Transmissionic back within about a minute (and tells you). It does so when Transmissionic is in use here (seen before, or a Transmissionic updater task in Task Scheduler), never when you restored Transmission's own web UI on purpose
+- After such an update, the backup of Transmission's own web UI is the new version's, not the old one's
+
 ## 2.2.0
 - Notifications on your phone from the web UI itself: turn them on in Transmissionic's Settings → This device (on iPhone, in the web UI added to the Home Screen and opened over HTTPS). VPN lost and back, finished downloads, RSS and cleanup, as set here
 - Messages are encrypted for each device and signed with this NAS's own key (standard Web Push); a device that unsubscribes is forgotten automatically
