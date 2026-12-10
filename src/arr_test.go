@@ -141,3 +141,18 @@ func TestArr(t *testing.T) {
 		t.Fatalf("unconfigured: %v", err)
 	}
 }
+
+func TestReachErr(t *testing.T) {
+	c := arrConn{app: "radarr", base: "http://no-such-host.invalid:7878", key: "k"}
+	if err := c.do("GET", "/api/v3/system/status", nil, nil); err == nil || !strings.Contains(err.Error(), "couldn't find no-such-host.invalid") {
+		t.Errorf("dns: %v", err)
+	}
+	c.base = "http://127.0.0.1:1"
+	if err := c.do("GET", "/x", nil, nil); err == nil || !strings.Contains(err.Error(), "refused the connection") {
+		t.Errorf("refused: %v", err)
+	}
+	c.base = "http://jeltz.direct.quickconnect.to:8310"
+	if err := c.do("GET", "/x", nil, nil); err == nil || !strings.Contains(err.Error(), "QuickConnect") || !strings.Contains(err.Error(), "7878") {
+		t.Errorf("quickconnect: %v", err)
+	}
+}

@@ -85,7 +85,8 @@ func envOr(k, d string) string {
 
 type Config struct {
 	Token   string `json:"token"`
-	Country string `json:"country"` // ISO code such as "GR", empty = fastest
+	Country string `json:"country"`          // ISO code such as "GR", empty = fastest
+	Server  string `json:"server,omitempty"` // a chosen server (hostname), tried first
 	// Optional overrides when Transmission can't be found automatically.
 	SettingsPath string `json:"transmission_settings,omitempty"`
 	// Port of the small control service the Transmissionic web UI talks to.
@@ -119,6 +120,7 @@ type Status struct {
 	Secure       bool   `json:"secure"`
 	Server       string `json:"server,omitempty"`
 	ServerCity   string `json:"server_city,omitempty"`
+	ServerPinned string `json:"server_pinned,omitempty"` // chosen from the latency test
 	HandshakeAgo int64  `json:"last_handshake_seconds,omitempty"`
 	// This connection: since when, and what has gone through it.
 	ConnectedSince *time.Time `json:"connected_since,omitempty"`
@@ -182,7 +184,7 @@ const heartbeat = 10 * time.Minute
 // heartbeat otherwise.
 func writeStatus(s *Status) {
 	s.Version = version
-	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts", "push", "arr"}
+	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts", "push", "arr", "logs", "backup", "orphans", "create-torrent", "latency", "dead", "stalled", "tracker-rules", "cross-seed", "dns-filter"}
 	s.Heartbeat = int(heartbeat / time.Second)
 	s.Updated = time.Now().UTC()
 	cmp := *s
@@ -728,6 +730,16 @@ func (t *Tunnel) connect(cfg Config, abort func() bool) error {
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Load < list[j].Load })
 	list = fastestFirst(list)
+	// A server chosen from the latency test goes first, while NordVPN still
+	// recommends it.
+	if cfg.Server != "" {
+		for i, s := range list {
+			if s.Hostname == cfg.Server {
+				list = append([]Server{s}, append(list[:i:i], list[i+1:]...)...)
+				break
+			}
+		}
+	}
 	// Every recommended server was unreachable recently: try them all again
 	// rather than give up (the problem was probably on this side).
 	usable := 0
@@ -1409,6 +1421,7 @@ func (d *daemon) step() {
 	cfg, on, cfgErr := d.wanted()
 	s.Enabled = on
 	s.Country = cfg.Country
+	s.ServerPinned = cfg.Server
 	s.Source = sourceStatus()
 	np := prefsOf(cfg)
 	s.Notify = &NotifyStatus{DSM: np.DSM, DSMAvailable: which("synodsmnotify") != "synodsmnotify", VPN: np.VPN, Downloads: np.Downloads,

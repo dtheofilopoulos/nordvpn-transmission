@@ -37,6 +37,21 @@ const (
 // NordVPN's DNS servers, reached through the tunnel.
 var nordDNS = []string{"103.86.96.100", "103.86.99.100"}
 
+// AdGuard DNS: blocks ads, trackers and malware; also reached through the tunnel.
+var adguardDNS = []string{"94.140.14.14", "94.140.15.15"}
+
+// dnsTarget: where Transmission's user's lookups go.
+func dnsTarget() string {
+	auto.mu.Lock()
+	auto.load()
+	f := auto.cfg.DNSFilter
+	auto.mu.Unlock()
+	if f == "adguard" {
+		return adguardDNS[0]
+	}
+	return nordDNS[0]
+}
+
 // privateNets stay off the tunnel: the home network, link-local, multicast.
 var privateNets = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32"}
 
@@ -50,6 +65,7 @@ type userRoute struct {
 	lastErr   string // logged once, not every retry
 
 	noOwnerLogged bool
+	dns           string // the DNS server the rules send lookups to
 	failedAt      time.Time
 }
 
@@ -74,6 +90,7 @@ type fwCmd struct {
 func userRules(uid int) []fwCmd {
 	ipt := which("iptables")
 	u := strconv.Itoa(uid)
+	dns := dnsTarget()
 	var r []fwCmd
 	add := func(args ...string) { r = append(r, fwCmd{ipt, args}) }
 	// Only features DSM's iptables (1.8.3, legacy) has: the owner match, the
@@ -94,8 +111,8 @@ func userRules(uid int) []fwCmd {
 	add("-t", "mangle", "-A", "OUTPUT", "-m", "owner", "--uid-owner", u, "-j", userCh)
 	// nat: the user's DNS goes to NordVPN; whatever leaves through the tunnel
 	// leaves as the tunnel's address.
-	add("-t", "nat", "-A", userCh, "-p", "udp", "--dport", "53", "-j", "DNAT", "--to-destination", nordDNS[0])
-	add("-t", "nat", "-A", userCh, "-p", "tcp", "--dport", "53", "-j", "DNAT", "--to-destination", nordDNS[0])
+	add("-t", "nat", "-A", userCh, "-p", "udp", "--dport", "53", "-j", "DNAT", "--to-destination", dns)
+	add("-t", "nat", "-A", userCh, "-p", "tcp", "--dport", "53", "-j", "DNAT", "--to-destination", dns)
 	add("-t", "nat", "-A", "OUTPUT", "-m", "owner", "--uid-owner", u, "-j", userCh)
 	add("-t", "nat", "-A", "POSTROUTING", "-o", ifName, "!", "-s", tunAddr, "-j", "SNAT", "--to-source", tunAddr)
 	// After routing, the user's packets may only go into the tunnel, to the
@@ -181,7 +198,7 @@ func (u *userRoute) apply(uid int, full bool) {
 		u.uid, u.why, u.checked = -1, "Transmission runs as root", true
 		return
 	}
-	if u.uid == uid && (!full || userRulesPresent(uid)) {
+	if u.uid == uid && u.dns == dnsTarget() && (!full || userRulesPresent(uid)) {
 		return
 	}
 	if u.uid < 0 && u.failedUID == uid && !u.failedAt.IsZero() && time.Since(u.failedAt) < 10*time.Minute {
@@ -244,7 +261,7 @@ func (u *userRoute) apply(uid int, full bool) {
 		log.Printf("Transmission's user (uid %d) goes through the VPN, DNS included", uid)
 	}
 	u.uid, u.why, u.checked = uid, "", true
-	u.failedAt, u.lastErr = time.Time{}, ""
+	u.failedAt, u.lastErr, u.dns = time.Time{}, "", dnsTarget()
 }
 
 // loadNetfilterModules: DSM ships the netfilter matches and targets this

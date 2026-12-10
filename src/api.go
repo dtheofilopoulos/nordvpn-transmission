@@ -484,7 +484,7 @@ func countries() ([]map[string]string, error) {
 }
 
 func setCountry(code string) error {
-	return updateConfig(func(m map[string]any) error { m["country"] = code; return nil })
+	return updateConfig(func(m map[string]any) error { m["country"] = code; delete(m, "server"); return nil })
 }
 
 func setEnabled(on bool) error {

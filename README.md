@@ -18,7 +18,10 @@
 * **RSS automation.** Feeds are checked on the NAS and matching new items are added to Transmission, set up from Transmissionic with a live preview.
 * **One-click web UI updates.** Transmissionic's Update now installs a new version on the NAS for you, and when a Transmission update brings back its default web UI, Transmissionic is put back within a minute.
 * **Made for Jellyfin.** Finished downloads move to a folder by label and Jellyfin rescans; while it plays something, Transmission slows down or pauses.
-* **Cleanup rules, search, usage.** Remove torrents after a ratio or days seeding; search Prowlarr or Jackett for torrents, or Radarr and Sonarr for movies and shows (added and searched for with a tap); see daily and monthly totals.
+* **Cleanup rules, search, usage.** Remove torrents after a ratio or days seeding (or once they're out of your library); search Prowlarr or Jackett for torrents, or Radarr and Sonarr for movies and shows (added and searched for with a tap); see daily and monthly totals.
+* **Set up by itself.** Prowlarr, Jackett, Radarr, Sonarr and Jellyfin on the NAS are found automatically, API keys included.
+* **Housekeeping.** Torrents the tracker deleted are removed, stuck downloads are swapped for another release through Radarr or Sonarr, trackers get their own labels and limits, leftover files are found, and identical releases on your other indexers are cross-seeded.
+* **Tools.** Create a torrent from a folder on the NAS, back up and restore the settings to a NAS folder, read the logs, and measure NordVPN's servers to pick one.
 * **Siri and widgets.** Ask Siri for the status, pause or resume everything, flip the VPN; a widget page shows speeds and downloads.
 * **Protected means protected.** The status only says so when Transmission's own sockets are on the VPN, checked socket by socket, not just when the tunnel is up.
 * **Settings panel** in the DSM main menu, and status and controls in [Transmissionic](https://github.com/dtheofilopoulos/Transmissionic).

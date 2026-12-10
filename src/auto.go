@@ -41,6 +41,18 @@ type CleanRule struct {
 	Ratio      float64 `json:"ratio"` // 0 = not a condition
 	Days       int     `json:"days"`  // days seeding; 0 = not a condition
 	DeleteData bool    `json:"delete_data"`
+	// Only once the files are no longer in the library: none of them has a
+	// hard link elsewhere (Radarr, Sonarr or Jellyfin's copy was removed).
+	Unlinked bool `json:"unlinked,omitempty"`
+}
+
+// TrackerRule labels a torrent from a tracker and sets its seeding goals.
+type TrackerRule struct {
+	Match     string  `json:"match"`               // part of the tracker's address, like "example.org"
+	Label     string  `json:"label,omitempty"`     // added when missing
+	Ratio     float64 `json:"ratio,omitempty"`     // stop seeding at this ratio (0 = Transmission's default)
+	IdleMins  int     `json:"idle_mins,omitempty"` // stop after this long without uploading
+	UpLimitKB int     `json:"up_kbps,omitempty"`   // upload limit in kB/s
 }
 
 type AutoConfig struct {
@@ -62,6 +74,25 @@ type AutoConfig struct {
 	SonarrURL     string `json:"sonarr_url,omitempty"`
 	SonarrProfile int    `json:"sonarr_profile,omitempty"`
 	SonarrRoot    string `json:"sonarr_root,omitempty"`
+
+	// Torrents the tracker no longer knows (deleted, unregistered).
+	DeadOn   bool `json:"dead_on,omitempty"`
+	DeadData bool `json:"dead_delete_data,omitempty"`
+	// Downloads with no progress for StallHours: Radarr or Sonarr's are
+	// swapped for another release, others reported.
+	StallOn    bool `json:"stall_on,omitempty"`
+	StallHours int  `json:"stall_hours,omitempty"`
+	// Labels and seeding goals by tracker.
+	TrackerRules []TrackerRule `json:"tracker_rules,omitempty"`
+	// Cross-seed: look for finished torrents on the other indexers.
+	CrossSeed bool `json:"cross_seed,omitempty"`
+	// Backups of these settings to a NAS folder.
+	BackupDir     string `json:"backup_dir,omitempty"`
+	BackupDays    int    `json:"backup_days,omitempty"` // every N days; 0 = only by hand
+	BackupKeep    int    `json:"backup_keep,omitempty"`
+	BackupSecrets bool   `json:"backup_secrets,omitempty"`
+	// DNS filter for Transmission's lookups: "" (NordVPN) or "adguard".
+	DNSFilter string `json:"dns_filter,omitempty"`
 }
 
 type autoSecrets struct {
@@ -107,7 +138,11 @@ type autoEngine struct {
 	usageSampled time.Time
 
 	lastClean  time.Time
-	rescanAt   time.Time // a Jellyfin rescan is due at this time
+	lastExtra  time.Time
+	stall      map[string]*stallMark // downloads watched for progress
+	tracked    map[string]int64      // torrents a tracker rule was applied to
+	crossed    map[string]int64      // torrents checked for cross-seeds
+	rescanAt   time.Time             // a Jellyfin rescan is due at this time
 	lastRescan time.Time
 }
 
@@ -132,14 +167,17 @@ func (e *autoEngine) load() {
 	}
 	if b, err := os.ReadFile(autoStatePath()); err == nil {
 		var st struct {
-			Moved  map[string]int64 `json:"moved"`
-			Events []AutoEvent      `json:"events"`
+			Moved   map[string]int64 `json:"moved"`
+			Events  []AutoEvent      `json:"events"`
+			Tracked map[string]int64 `json:"tracked"`
+			Crossed map[string]int64 `json:"crossed"`
 		}
 		if json.Unmarshal(b, &st) == nil {
 			if st.Moved != nil {
 				e.moved = st.Moved
 			}
 			e.events = st.Events
+			e.tracked, e.crossed = st.Tracked, st.Crossed
 		}
 	}
 	if b, err := os.ReadFile(usagePath()); err == nil {
@@ -162,15 +200,17 @@ func (e *autoEngine) saveState() {
 	// Sorted torrents are remembered for a year (so a torrent moved back by
 	// hand isn't moved again), the activity list for its last 100 entries.
 	cut := time.Now().AddDate(-1, 0, 0).Unix()
-	for h, t := range e.moved {
-		if t < cut {
-			delete(e.moved, h)
+	for _, m := range []map[string]int64{e.moved, e.tracked, e.crossed} {
+		for h, t := range m {
+			if t < cut {
+				delete(m, h)
+			}
 		}
 	}
 	if len(e.events) > 100 {
 		e.events = e.events[len(e.events)-100:]
 	}
-	b, _ := json.Marshal(map[string]any{"moved": e.moved, "events": e.events})
+	b, _ := json.Marshal(map[string]any{"moved": e.moved, "events": e.events, "tracked": e.tracked, "crossed": e.crossed})
 	_ = os.MkdirAll(rootDir, 0700)
 	_ = writeFileAtomic(autoStatePath(), b, 0600, 0, 0)
 }
@@ -263,7 +303,7 @@ func (e *autoEngine) jellyfin(method, path string) ([]byte, error) {
 	c := &http.Client{Timeout: 15 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't reach Jellyfin: %v", err)
+		return nil, reachErr("Jellyfin", err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -352,6 +392,10 @@ func (e *autoEngine) round(d *daemon) {
 			}
 		}
 	}
+	if now.Sub(e.lastExtra) >= 10*time.Minute {
+		e.lastExtra = now
+		e.extraRound(d, cfg)
+	}
 	e.mu.Lock()
 	if !e.rescanAt.IsZero() && now.After(e.rescanAt) {
 		e.rescanAt = time.Time{}
@@ -437,6 +481,13 @@ func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, pre
 			}
 			if why == "" {
 				continue
+			}
+			if r.Unlinked {
+				full, err := d.torrentsFull([]int{t.ID}, "id", "name", "downloadDir", "files")
+				if err != nil || len(full) == 0 || d.hasLinks(full[0]) {
+					continue // still in the library (or can't tell)
+				}
+				why += ", no longer in the library"
 			}
 			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": r.DeleteData})
 			if !preview {
@@ -661,6 +712,29 @@ func validAuto(c *AutoConfig) error {
 	c.RadarrRoot, c.SonarrRoot = strings.TrimSpace(c.RadarrRoot), strings.TrimSpace(c.SonarrRoot)
 	if c.RadarrProfile < 0 || c.SonarrProfile < 0 {
 		return errors.New("bad quality profile")
+	}
+	for i := range c.TrackerRules {
+		r := &c.TrackerRules[i]
+		r.Match, r.Label = strings.ToLower(strings.TrimSpace(r.Match)), strings.TrimSpace(r.Label)
+		if r.Match == "" || (r.Label == "" && r.Ratio <= 0 && r.IdleMins <= 0 && r.UpLimitKB <= 0) {
+			return errors.New("each tracker rule needs part of a tracker's address and a label or a limit")
+		}
+		if r.Ratio < 0 || r.Ratio > 1000 || r.IdleMins < 0 || r.UpLimitKB < 0 {
+			return errors.New("a tracker rule's limit is out of range")
+		}
+	}
+	if c.StallOn && (c.StallHours < 1 || c.StallHours > 24*14) {
+		c.StallHours = 6
+	}
+	c.BackupDir = strings.TrimRight(strings.TrimSpace(c.BackupDir), "/")
+	if c.BackupDir != "" && (!strings.HasPrefix(c.BackupDir, "/volume") || strings.Contains(c.BackupDir, "..")) {
+		return errors.New("choose a backup folder on a volume, like /volume1/backup/transmission")
+	}
+	if c.BackupDays < 0 || c.BackupDays > 365 || c.BackupKeep < 0 || c.BackupKeep > 365 {
+		return errors.New("backup schedule out of range")
+	}
+	if c.DNSFilter != "" && c.DNSFilter != "adguard" {
+		return errors.New("DNS filter must be off or adguard")
 	}
 	if c.SearchKind != "" && c.SearchKind != "prowlarr" && c.SearchKind != "jackett" {
 		return errors.New("search must be Prowlarr or Jackett")

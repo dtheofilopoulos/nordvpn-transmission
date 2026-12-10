@@ -333,7 +333,7 @@ func (d *daemon) rpcCall(method string, args any, auth string) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 		resp.Body.Close()
 		switch resp.StatusCode {
 		case 409:

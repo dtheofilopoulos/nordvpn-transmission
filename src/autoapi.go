@@ -135,6 +135,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 		reply(w, 200, map[string]string{"name": name})
 	}))
 	d.arrRoutes(mux, guard)
+	d.toolRoutes(mux, guard)
 	mux.HandleFunc("/vpn/shortcut-key", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"key": auto.shortcutKey(false)})
 	}))
@@ -485,7 +486,7 @@ func (e *autoEngine) search(q string) ([]SearchResult, error) {
 	c := &http.Client{Timeout: 60 * time.Second}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("couldn't reach %s: %v", searchName[kind], err)
+		return nil, reachErr(searchName[kind], err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {

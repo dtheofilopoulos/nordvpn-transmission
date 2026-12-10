@@ -65,7 +65,7 @@ func (c arrConn) do(method, path string, body any, out any) error {
 	}
 	resp, err := arrClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("couldn't reach %s: %v", arrName[c.app], err)
+		return reachErr(arrName[c.app], err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))

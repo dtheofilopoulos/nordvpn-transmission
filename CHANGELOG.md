@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.4.0
+- Find automatically: Prowlarr, Jackett, Radarr, Sonarr and Jellyfin running on the NAS (as packages, in Docker or as plain programs) are found, with their address and, for all but Jellyfin, their API key read from their own settings, and checked
+- Leftover files: what sits in Transmission's download folders without belonging to any torrent, with sizes; deleted items go to the shared folder's Recycle Bin when it has one
+- Removed by the tracker: torrents every tracker reports as deleted or unregistered are removed, optionally with their files (never when another torrent seeds the same files), with a preview
+- Cleanup rules can wait until the files are out of the library: no Radarr, Sonarr or Jellyfin hard link left
+- Stuck downloads: no progress for a chosen number of hours, and Radarr's or Sonarr's download is swapped for another release (this one blocklisted); others are reported
+- Tracker rules: new torrents from a tracker get a label and their own ratio, idle and upload limits
+- Cross-seed: finished torrents are looked up on your indexers, and an identical release (same files, same sizes) is added and seeded from the files already here, labelled cross-seed; automatically or from a torrent's menu
+- Create a torrent from a file or folder on the NAS, saved next to it, and start seeding it
+- Backups of the VPN, RSS and automation settings (with a copy of Transmission's settings) to a NAS folder, by hand or every day, week or month, keeping the newest few; keys and logins only when asked, and then readable by root only; restore from the list
+- Logs of the helper and of Transmission, in the web UI
+- Server latency: measure NordVPN's recommended servers and choose one; Automatic goes back to the best at each connection
+- AdGuard DNS for Transmission's lookups, which also blocks ads, trackers and malware (where the NAS can route by user)
+- Clearer errors when Jellyfin, Prowlarr, Jackett, Radarr or Sonarr can't be reached (a QuickConnect address, a wrong port, a typo)
+
 ## 2.3.2
 - Texts brought up to date: the search setup message points to Sorting & cleanup, and the DSM desktop notifications setting says they are short fixed sentences, with the details by email and on your devices
 - README: notifications on your devices, Radarr and Sonarr, Transmissionic put back after a Transmission update, routing by user where the kernel allows it, and the boot service
