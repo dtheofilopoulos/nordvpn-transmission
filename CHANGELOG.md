@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.2
+- DSM desktop notifications work again on DSM 7, which refuses plain text: the package now brings its own notification texts (a DSM notification string with the title and message filled in, plus fixed-wording translations as a fallback). "Send a test" says if DSM is still on the fixed wording, which a restart of the package in Package Center fixes
+- The default Transmission web UI no longer hides Transmissionic: Transmission serves the first web folder it finds, and a copy of its default interface in its home folder (~/.local/share/transmission/public_html) or /usr/local/share comes before the package folder. The helper now searches in Transmission's own order, archives such a copy (renamed to public_html.stock-<date>), restarts Transmission and tells you. A folder with a .keep-original next to it is left alone
+
 ## 2.2.1
 - Transmissionic survives Transmission updates: a Transmission package update replaces its web folder, and the helper now puts Transmissionic back within about a minute (and tells you). It does so when Transmissionic is in use here (seen before, or a Transmissionic updater task in Task Scheduler), never when you restored Transmission's own web UI on purpose
 - After such an update, the backup of Transmission's own web UI is the new version's, not the old one's

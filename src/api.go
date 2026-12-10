@@ -45,30 +45,128 @@ func apiPort(c Config) int {
 
 // webDir finds the folder Transmission serves its web interface from, as a
 // path we can write to (through /proc/<pid>/root for containers).
+// webDirs lists where Transmission looks for its web interface, in its own
+// order (libtransmission's tr_getWebClientDir): CLUTCH_HOME and
+// TRANSMISSION_WEB_HOME, then $XDG_DATA_HOME/transmission/public_html
+// (default ~/.local/share), then the share folder it was built for
+// (PACKAGE_DATA_DIR, the package's own folder on DSM), then each of
+// $XDG_DATA_DIRS, /usr/local/share and /usr/share. The first one with an
+// index.html is what it serves, so a leftover copy of the default interface
+// in Transmission's home folder wins over Transmissionic in the package folder.
+func webDirs(env map[string]string, exe string) []string {
+	var c []string
+	for _, k := range []string{"CLUTCH_HOME", "TRANSMISSION_WEB_HOME"} {
+		if v := env[k]; v != "" {
+			c = append(c, v)
+		}
+	}
+	var shares []string
+	dataHome := env["XDG_DATA_HOME"]
+	if dataHome == "" && env["HOME"] != "" {
+		dataHome = filepath.Join(env["HOME"], ".local/share")
+	}
+	if dataHome != "" {
+		shares = append(shares, dataHome)
+	}
+	if exe != "" {
+		shares = append(shares, pkgDataDirs(exe)...)
+	}
+	shares = append(shares, strings.Split(env["XDG_DATA_DIRS"], ":")...)
+	shares = append(shares, "/usr/local/share", "/usr/share")
+	seen := map[string]bool{}
+	for _, d := range shares {
+		d = filepath.Clean(d)
+		if d == "." || seen[d] {
+			continue
+		}
+		seen[d] = true
+		c = append(c, filepath.Join(d, "transmission/public_html"))
+		if exe != "" && d == filepath.Join(filepath.Dir(filepath.Dir(exe)), "share") {
+			c = append(c, filepath.Join(d, "transmission/web")) // Transmission 3
+		}
+	}
+	return c
+}
+
+// pkgDataDirs guesses PACKAGE_DATA_DIR: the share folder next to the binary
+// (where a package installs it), and any ".../share" path built into it.
+func pkgDataDirs(exe string) []string {
+	out := []string{filepath.Join(filepath.Dir(filepath.Dir(exe)), "share")}
+	fi, err := os.Stat(exe)
+	if err != nil {
+		return out
+	}
+	pkgDataMu.Lock()
+	defer pkgDataMu.Unlock()
+	if c, ok := pkgDataCache[exe]; ok && c.mod.Equal(fi.ModTime()) {
+		return append(out, c.dirs...)
+	}
+	var found []string
+	if fi.Size() < 64<<20 {
+		if b, err := os.ReadFile(exe); err == nil {
+			for _, m := range shareLitRe.FindAll(b, 8) {
+				d := string(bytes.TrimRight(m, "\x00"))
+				if !strings.Contains(d, "/.") { // not a "~/.local/share" piece
+					found = append(found, d)
+				}
+			}
+		}
+	}
+	pkgDataCache[exe] = pkgDataHit{fi.ModTime(), found}
+	return append(out, found...)
+}
+
+var (
+	shareLitRe   = regexp.MustCompile(`/[A-Za-z0-9_.@/-]{0,200}/share\x00`)
+	pkgDataMu    sync.Mutex
+	pkgDataCache = map[string]pkgDataHit{}
+)
+
+type pkgDataHit struct {
+	mod  time.Time
+	dirs []string
+}
+
+func procEnv(pid int) map[string]string {
+	env := map[string]string{}
+	for _, kv := range strings.Split(readProc(pid, "environ"), "\x00") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// webDir is the folder the running Transmission serves its web interface from.
 func webDir(t *Transmission) string {
-	if t == nil {
-		return ""
-	}
-	root := fmt.Sprintf("/proc/%d/root", t.PID)
-	var cands []string
-	for _, kv := range strings.Split(readProc(t.PID, "environ"), "\x00") {
-		if v, ok := strings.CutPrefix(kv, "TRANSMISSION_WEB_HOME="); ok && v != "" {
-			cands = append(cands, v)
-		}
-	}
-	if exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", t.PID)); err == nil {
-		prefix := filepath.Dir(filepath.Dir(exe))
-		cands = append(cands,
-			filepath.Join(prefix, "share/transmission/public_html"),
-			filepath.Join(prefix, "share/transmission/web"))
-	}
-	cands = append(cands, "/usr/share/transmission/public_html", "/usr/share/transmission/web")
-	for _, c := range cands {
-		if fi, err := os.Stat(filepath.Join(root, c, "index.html")); err == nil && !fi.IsDir() {
-			return filepath.Join(root, c)
-		}
+	if d := webDirsFound(t); len(d) > 0 {
+		return d[0]
 	}
 	return ""
+}
+
+// webDirsFound: every folder with a web interface in it that Transmission
+// would consider, the one it serves first, as paths we can write to (through
+// /proc/<pid>/root for containers).
+func webDirsFound(t *Transmission) []string {
+	if t == nil {
+		return nil
+	}
+	root := fmt.Sprintf("/proc/%d/root", t.PID)
+	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", t.PID))
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range webDirs(procEnv(t.PID), exe) {
+		p := filepath.Join(root, c)
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if fi, err := os.Stat(filepath.Join(p, "index.html")); err == nil && !fi.IsDir() {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 //go:embed panel.html
@@ -712,7 +810,7 @@ func (d *daemon) routes() http.Handler {
 			reply(w, 502, map[string]string{"error": err.Error()})
 			return
 		}
-		reply(w, 200, map[string]bool{"ok": true})
+		reply(w, 200, map[string]any{"ok": true, "dsm": dsmNotifyWay()})
 	}))
 	mux.HandleFunc("/vpn/rss", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, rss.snapshot())

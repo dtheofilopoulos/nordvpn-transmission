@@ -9,7 +9,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -52,7 +54,7 @@ func notify(c Config, kind, title, msg string) error {
 	}
 	var errs []error
 	if p.DSM {
-		if err := dsmNotify(title, msg); err != nil {
+		if err := dsmNotify(kind, title, msg); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -75,14 +77,129 @@ func notify(c Config, kind, title, msg string) error {
 	return errors.Join(errs...)
 }
 
-// dsmNotify shows a notification to DSM's administrators.
-func dsmNotify(title, msg string) error {
+// dsmNotify shows a notification to DSM's administrators. DSM 7 refuses plain
+// text: the title has to be a "mail string" (ui/texts/enu/mails, merged by the
+// sysnotify resource while the package runs) or an i18n key (ui/texts/*/strings,
+// preloaded by the app config). The mail string carries our own words through
+// %TITLE% and %MESSAGE%; the i18n keys are fixed sentences, kept as a fallback
+// for a DSM that hasn't merged the mail strings.
+func dsmNotify(kind, title, msg string) error {
 	bin := which("synodsmnotify")
 	if bin == "synodsmnotify" {
 		return nil // not on DSM
 	}
-	_, err := run(bin, "-c", "SYNO.SDS.NordVPNTransmission.Instance", "@administrators", title, msg)
-	return err
+	dsmMu.Lock()
+	defer dsmMu.Unlock()
+	var last string
+	for _, way := range dsmOrder() {
+		out, err := run(bin, dsmArgs(way, kind, title, msg)...)
+		if err == nil && !dsmRefused(out) {
+			dsmWay = way
+			return nil
+		}
+		last = strings.TrimSpace(out)
+		if last == "" && err != nil {
+			last = err.Error()
+		}
+	}
+	dsmWay = -1
+	return fmt.Errorf("DSM refused the desktop notification (%s); restart NordVPN Transmission in Package Center so DSM loads its notification texts", last)
+}
+
+const (
+	dsmMail      = iota // mail string with variables and the app's icon
+	dsmMailPlain        // mail string with variables only
+	dsmI18n             // fixed i18n sentences
+)
+
+var (
+	dsmMu  sync.Mutex
+	dsmWay = -1 // the way that worked last, tried first next time
+)
+
+func dsmOrder() []int {
+	all := []int{dsmMail, dsmMailPlain, dsmI18n}
+	if dsmWay < 0 {
+		return all
+	}
+	out := []int{dsmWay}
+	for _, w := range all {
+		if w != dsmWay {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+const dsmApp = "SYNO.SDS.NordVPNTransmission.Instance"
+
+func dsmArgs(way int, kind, title, msg string) []string {
+	if way == dsmI18n {
+		return []string{"-c", dsmApp, "@administrators", "NordVPNTransmission:notify:title", "NordVPNTransmission:notify:" + dsmKey(kind, title)}
+	}
+	key := "NordVPNTransmissionInfo"
+	if kind == "vpn" && strings.Contains(strings.ToLower(title), "lost") {
+		key = "NordVPNTransmissionWarn"
+	}
+	vars := map[string]string{"%TITLE%": dsmClean(title), "%MESSAGE%": dsmClean(msg)}
+	if way == dsmMail {
+		vars["DESKTOP_NOTIFY_TITLE"] = "NordVPNTransmission:notify:title"
+		vars["DESKTOP_NOTIFY_CLASSNAME"] = dsmApp
+	}
+	b, _ := json.Marshal(vars)
+	return []string{"@administrators", key, string(b)}
+}
+
+// dsmClean keeps a variable on one line and short; % would start another variable.
+func dsmClean(s string) string {
+	s = strings.Join(strings.Fields(strings.ReplaceAll(s, "%", " percent")), " ")
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:299]) + "…"
+	}
+	return s
+}
+
+// dsmRefused: synodsmnotify sometimes says no on stdout and still exits 0.
+func dsmRefused(out string) bool {
+	o := strings.ToLower(out)
+	return strings.Contains(o, "neither mail string") || strings.Contains(o, "i18n format")
+}
+
+// dsmKey picks the fixed sentence closest to a message, for the i18n fallback.
+func dsmKey(kind, title string) string {
+	t := strings.ToLower(title)
+	switch {
+	case strings.Contains(t, "test"), strings.Contains(t, "nordvpn transmission"):
+		return "test"
+	case kind == "vpn" && strings.Contains(t, "lost"):
+		return "vpn_lost"
+	case kind == "vpn":
+		return "vpn_back"
+	case strings.Contains(t, "finished"):
+		return "download_done"
+	case strings.HasPrefix(t, "added from"):
+		return "download_added"
+	case strings.HasPrefix(t, "moved to"):
+		return "moved"
+	case strings.Contains(t, "cleanup"):
+		return "cleanup"
+	case strings.Contains(t, "transmissionic"):
+		return "webui"
+	}
+	return "generic"
+}
+
+// dsmNotifyWay names the way DSM notifications currently go, for the panel.
+func dsmNotifyWay() string {
+	dsmMu.Lock()
+	defer dsmMu.Unlock()
+	switch dsmWay {
+	case dsmMail, dsmMailPlain:
+		return "full"
+	case dsmI18n:
+		return "fixed"
+	}
+	return ""
 }
 
 // vpnWatch turns the status into "lost" and "back" notifications: lost only

@@ -1,0 +1,11 @@
+[notify]
+title="NordVPN Transmission"
+vpn_lost="The VPN connection is down. The kill switch holds Transmission back while it reconnects."
+vpn_back="The VPN is back on. Transmission is protected again."
+download_done="A download finished."
+download_added="A torrent was added from an RSS feed."
+moved="A finished download was moved to its folder."
+cleanup="Finished torrents were cleaned up."
+webui="Transmission replaced its web UI; Transmissionic is installed again."
+test="Test notification: this is how you'll hear about the VPN and finished downloads."
+generic="Something happened in NordVPN Transmission. Open the app for details."

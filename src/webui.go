@@ -41,6 +41,7 @@ type webuiUpdater struct {
 	mu         sync.Mutex
 	st         WebUIState
 	restoreTry time.Time // last automatic reinstall (tried at most every 30 minutes)
+	archiveTry time.Time // last time a stray default web UI was archived
 }
 
 var webui = &webuiUpdater{}
@@ -379,9 +380,91 @@ func (d *daemon) watchWebUI() {
 	for {
 		if cfg, err := loadConfig(); err == nil {
 			if t, err := findTransmission(cfg); err == nil && t != nil {
-				webui.keep(webDir(t))
+				dirs := webDirsFound(t)
+				if moved := webui.archiveStray(dirs); len(moved) > 0 {
+					d.afterArchive(cfg, t, moved)
+				} else if len(dirs) > 0 {
+					webui.keep(dirs[0])
+				}
 			}
 		}
 		time.Sleep(time.Minute)
 	}
+}
+
+// archiveStray handles a stock web interface that Transmission finds before
+// Transmissionic: Transmission serves the first folder in its search order
+// that has an index.html, so a copy of the default interface in its home
+// folder (~/.local/share/transmission/public_html, left by an update or an
+// older install) or in /usr/local/share hides Transmissionic in the package
+// folder. Those copies are renamed to <folder>.stock-<date>, so they are kept
+// but no longer found. dirs is webDirsFound's list, served first.
+func (u *webuiUpdater) archiveStray(dirs []string) []string {
+	if len(dirs) < 2 {
+		return nil
+	}
+	ours := -1
+	for i, d := range dirs {
+		if ok, _ := isTransmissionic(d); ok {
+			ours = i
+			break
+		}
+	}
+	if ours <= 0 {
+		return nil // nothing hidden: keep() handles the served folder
+	}
+	u.mu.Lock()
+	if !u.archiveTry.IsZero() && time.Since(u.archiveTry) < 30*time.Minute {
+		u.mu.Unlock()
+		return nil
+	}
+	u.archiveTry = time.Now()
+	u.mu.Unlock()
+	var moved []string
+	for _, d := range dirs[:ours] {
+		if _, err := os.Stat(d + ".keep-original"); err == nil {
+			return moved // the stock interface there is wanted
+		}
+		to := d + ".stock-" + time.Now().Format("20060102")
+		for i := 2; ; i++ {
+			if _, err := os.Lstat(to); os.IsNotExist(err) {
+				break
+			}
+			to = d + ".stock-" + time.Now().Format("20060102") + fmt.Sprintf("-%d", i)
+		}
+		if err := os.Rename(d, to); err != nil {
+			log.Printf("couldn't archive the default web UI in %s: %v", d, err)
+			return moved
+		}
+		log.Printf("archived the default web UI that hid Transmissionic: %s -> %s", procPath(d), filepath.Base(to))
+		moved = append(moved, procPath(d))
+	}
+	return moved
+}
+
+// procPath drops the /proc/<pid>/root prefix, for messages.
+func procPath(p string) string {
+	if m := procRootRe.FindString(p); m != "" {
+		return "/" + strings.TrimPrefix(p, m)
+	}
+	return p
+}
+
+var procRootRe = regexp.MustCompile(`^/proc/\d+/root/`)
+
+// afterArchive restarts Transmission, which picks its web folder when it
+// starts, so it serves Transmissionic.
+func (d *daemon) afterArchive(cfg Config, t *Transmission, moved []string) {
+	if !t.canRestart() {
+		log.Printf("restart Transmission to see Transmissionic again")
+		return
+	}
+	go func() {
+		err := t.restart(func(string) error { return nil })
+		if err != nil {
+			log.Printf("couldn't restart Transmission after archiving its default web UI: %v", err)
+			return
+		}
+		restoredNotify(cfg, "download", "Transmissionic is back", "Transmission was serving its default web UI from "+strings.Join(moved, ", ")+". That copy was archived (renamed to .stock-<date>) and Transmission restarted.")
+	}()
 }

@@ -10,7 +10,22 @@
             "allowMultiInstance": false,
             "hidden": false,
             "appWindow": "SYNO.SDS.NordVPNTransmission.Window",
-            "depend": ["SYNO.SDS.NordVPNTransmission.Window"]
+            "depend": [
+                "SYNO.SDS.NordVPNTransmission.Window"
+            ],
+            "texts": "texts",
+            "preloadTexts": [
+                "notify:title",
+                "notify:vpn_lost",
+                "notify:vpn_back",
+                "notify:download_done",
+                "notify:download_added",
+                "notify:moved",
+                "notify:cleanup",
+                "notify:webui",
+                "notify:test",
+                "notify:generic"
+            ]
         },
         "SYNO.SDS.NordVPNTransmission.Window": {
             "type": "lib",

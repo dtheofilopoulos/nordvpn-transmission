@@ -1,0 +1,8 @@
+{
+    "sysnotify": {
+        "texts_dir": "ui/texts",
+        "app_privileges": [{
+            "app_id": "SYNO.SDS.NordVPNTransmission.Instance"
+        }]
+    }
+}
