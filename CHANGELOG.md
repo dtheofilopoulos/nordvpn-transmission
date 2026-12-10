@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.3
+- Routing by user: the helper loads DSM's firewall modules it needs (the owner match among them) before setting up the rules; DSM ships them but doesn't always load them. If they still can't be used, Transmission stays on the VPN by its bind address as before, and the log says so once instead of every 10 minutes
+- Package Center updates: no more false "answers DSM's POST with HTTP 405" warning. GitHub Pages refuses POST, but Package Center gets updates from this source with a GET
+
 ## 2.2.2
 - DSM desktop notifications work again on DSM 7, which refuses plain text: the package now brings its own notification texts (a DSM notification string with the title and message filled in, plus fixed-wording translations as a fallback). "Send a test" says if DSM is still on the fixed wording, which a restart of the package in Package Center fixes
 - The default Transmission web UI no longer hides Transmissionic: Transmission serves the first web folder it finds, and a copy of its default interface in its home folder (~/.local/share/transmission/public_html) or /usr/local/share comes before the package folder. The helper now searches in Transmission's own order, archives such a copy (renamed to public_html.stock-<date>), restarts Transmission and tells you. A folder with a .keep-original next to it is left alone

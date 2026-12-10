@@ -46,6 +46,7 @@ type userRoute struct {
 	// A failed attempt for this user, retried every 10 minutes (not every
 	// few seconds, which would fill the log).
 	failedUID int
+	lastErr   string // logged once, not every retry
 	failedAt  time.Time
 }
 
@@ -188,6 +189,7 @@ func (u *userRoute) apply(uid int, full bool) {
 		return
 	}
 	removeUserRules()
+	loadNetfilterModules()
 	err := func() error {
 		ipt := which("iptables")
 		for _, tc := range [][2]string{{"mangle", userCh}, {"nat", userCh}, {"mangle", userOut}} {
@@ -220,14 +222,43 @@ func (u *userRoute) apply(uid int, full bool) {
 		removeUserRules()
 		u.uid, u.why, u.checked = -1, firewallWhy(err.Error()), true
 		u.failedUID, u.failedAt = uid, time.Now()
-		authLog("routing by user is off: " + err.Error())
+		if e := err.Error(); e != u.lastErr {
+			u.lastErr = e
+			authLog("routing by user is off (Transmission stays on the VPN by its bind address instead): " + e)
+		}
 		return
 	}
 	if u.uid != uid {
 		log.Printf("Transmission's user (uid %d) goes through the VPN, DNS included", uid)
 	}
 	u.uid, u.why, u.checked = uid, "", true
-	u.failedAt = time.Time{}
+	u.failedAt, u.lastErr = time.Time{}, ""
+}
+
+// loadNetfilterModules: DSM ships the netfilter matches and targets this
+// needs as kernel modules but doesn't always load them (the owner match is
+// only loaded once something asks for it). Loading is harmless if they are
+// already in, or missing.
+func loadNetfilterModules() {
+	for _, m := range []string{"xt_owner", "xt_mark", "xt_MARK", "iptable_mangle", "iptable_nat", "nf_nat"} {
+		if moduleLoaded(m) {
+			continue
+		}
+		if _, err := run("modprobe", m); err == nil {
+			continue
+		}
+		for _, dir := range []string{"/lib/modules", "/usr/lib/modules"} {
+			if p := dir + "/" + m + ".ko"; func() bool { _, err := os.Stat(p); return err == nil }() {
+				_, _ = run("insmod", p)
+				break
+			}
+		}
+	}
+}
+
+func moduleLoaded(m string) bool {
+	b, _ := os.ReadFile("/proc/modules")
+	return strings.Contains(string(b), "\n"+m+" ") || strings.HasPrefix(string(b), m+" ")
 }
 
 // firewallWhy turns an iptables error into a short reason for the panel;

@@ -3,7 +3,8 @@ package main
 // The Package Center source, checked from the NAS itself: DSM asks a package
 // source for its list with a POST (form fields: architecture, DSM version,
 // language), some versions with a GET. If the source answers one but not
-// the other, Package Center can miss updates: this says which.
+// neither, Package Center can't see updates: this says so. (GitHub Pages
+// answers a POST with 405; DSM 7 then asks again with a GET.)
 
 import (
 	"encoding/json"
@@ -73,7 +74,9 @@ func checkSource() string {
 	case gerr == nil && perr == nil:
 		return "OK: lists " + gv
 	case gerr == nil:
-		return fmt.Sprintf("Lists %s, but answers DSM's POST with %v: Package Center may not see updates", gv, perr)
+		// GitHub Pages refuses POST, and Package Center has been getting
+		// every update from this source anyway: a GET is what counts.
+		return "OK: lists " + gv
 	case perr == nil:
 		return "OK: lists " + pv
 	}
