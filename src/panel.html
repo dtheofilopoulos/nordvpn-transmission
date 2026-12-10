@@ -467,10 +467,7 @@ async function loadHistory() {
 }
 loadHistory();
 setInterval(loadHistory, 60000);
-$("testNotify").onclick = () => act(async () => {
-  const r = await api("vpn/notify/test", {});
-  toast(r && r.dsm === "fixed" ? "Test sent. DSM shows fixed wording until NordVPN Transmission is restarted in Package Center." : "Test sent");
-});
+$("testNotify").onclick = () => act(() => api("vpn/notify/test", {}), "Test sent");
 $("enabled").onchange = (e) => act(() => api("vpn/state", { enabled: e.target.checked }), e.target.checked ? "Connecting…" : "VPN off");
 $("country").onchange = (e) => act(() => api("vpn/country", { country: e.target.value }), "Switching country…");
 $("reconnect").onclick = () => act(() => api("vpn/reconnect", {}), "Switching server…");

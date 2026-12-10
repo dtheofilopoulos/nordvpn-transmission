@@ -810,7 +810,7 @@ func (d *daemon) routes() http.Handler {
 			reply(w, 502, map[string]string{"error": err.Error()})
 			return
 		}
-		reply(w, 200, map[string]any{"ok": true, "dsm": dsmNotifyWay()})
+		reply(w, 200, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("/vpn/rss", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, rss.snapshot())

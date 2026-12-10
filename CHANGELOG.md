@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.4
+- Updating from Package Center works again: 2.2.2 and 2.2.3 asked DSM for its notification-string resource, which DSM keeps for Synology's own packages, and Package Center refused the update
+- DSM desktop notifications use the package's own translated sentences (one per kind of event: VPN lost or back, download finished, added from RSS, moved, cleanup, web UI restored). Email and device notifications still carry the details, such as the torrent's name
+
 ## 2.2.3
 - Routing by user: the helper loads DSM's firewall modules it needs (the owner match among them) before setting up the rules; DSM ships them but doesn't always load them. If they still can't be used, Transmission stays on the VPN by its bind address as before, and the log says so once instead of every 10 minutes
 - Package Center updates: no more false "answers DSM's POST with HTTP 405" warning. GitHub Pages refuses POST, but Package Center gets updates from this source with a GET
