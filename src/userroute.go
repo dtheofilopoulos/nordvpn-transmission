@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,7 +48,9 @@ type userRoute struct {
 	// few seconds, which would fill the log).
 	failedUID int
 	lastErr   string // logged once, not every retry
-	failedAt  time.Time
+
+	noOwnerLogged bool
+	failedAt      time.Time
 }
 
 // procUID returns the real user id a process runs as.
@@ -188,6 +191,15 @@ func (u *userRoute) apply(uid int, full bool) {
 		u.uid, u.why, u.checked = -1, "the NAS has no iptables", true
 		return
 	}
+	if !ownerMatchPossible() {
+		// Nothing to retry: DSM's kernel on some models has no owner match.
+		if !u.noOwnerLogged {
+			u.noOwnerLogged = true
+			log.Printf("routing by user isn't available: this NAS's kernel has no owner match; Transmission's connections stay on the VPN by its bind address")
+		}
+		u.uid, u.why, u.checked = -1, "this NAS's kernel can't route by user, so DNS lookups use the NAS's own DNS (Transmission's connections still go through the VPN)", true
+		return
+	}
 	removeUserRules()
 	loadNetfilterModules()
 	err := func() error {
@@ -255,6 +267,29 @@ func loadNetfilterModules() {
 		}
 	}
 }
+
+// ownerMatchPossible: false when the kernel's match list is readable, has no
+// owner match, and no xt_owner module exists to load. (Readable as root,
+// which the helper is; when it can't tell, it tries.)
+func ownerMatchPossible() bool {
+	b, err := os.ReadFile(procMatches)
+	if err != nil {
+		return true
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.TrimSpace(l) == "owner" {
+			return true
+		}
+	}
+	for _, pat := range []string{"/lib/modules/xt_owner.ko", "/lib/modules/*/xt_owner.ko", "/lib/modules/*/kernel/net/netfilter/xt_owner.ko*", "/usr/lib/modules/*/kernel/net/netfilter/xt_owner.ko*"} {
+		if m, _ := filepath.Glob(pat); len(m) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+var procMatches = "/proc/net/ip_tables_matches"
 
 func moduleLoaded(m string) bool {
 	b, _ := os.ReadFile("/proc/modules")

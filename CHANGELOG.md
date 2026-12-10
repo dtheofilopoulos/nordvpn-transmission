@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.1
+- Routing by user on NAS models whose kernel has no owner match (DS720+ on DSM 7.2, among others): the helper sees that once and stops trying, with no more firewall errors in the log. The panel says plainly that DNS lookups use the NAS's own DNS there; Transmission's connections still go through the VPN by its bind address, with the kill switch
+
 ## 2.3.0
 - Radarr and Sonarr: search movies and TV shows from Transmissionic's Search page. Tap one to add it to Radarr or Sonarr with your chosen quality profile and root folder; it searches right away and sends the download to Transmission. Something already in your library is searched for again instead of being added twice
 - Set up under Sorting & cleanup → Radarr & Sonarr (address, API key, Test, then quality profile and root folder). The API keys are kept where only root can read them

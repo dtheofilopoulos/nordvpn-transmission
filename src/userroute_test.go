@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -23,5 +25,24 @@ func TestFirewallWhy(t *testing.T) {
 				t.Errorf("uses %s, missing on DSM: %s", bad, a)
 			}
 		}
+	}
+}
+
+func TestOwnerMatchPossible(t *testing.T) {
+	old := procMatches
+	defer func() { procMatches = old }()
+	f := filepath.Join(t.TempDir(), "m")
+	procMatches = f
+	os.WriteFile(f, []byte("mark\nconntrack\nudp\ntcp\n"), 0644) // a DS720+ on DSM 7.2
+	if m, _ := filepath.Glob("/lib/modules/*/kernel/net/netfilter/xt_owner.ko*"); len(m) == 0 && ownerMatchPossible() {
+		t.Error("no owner match anywhere, yet possible")
+	}
+	os.WriteFile(f, []byte("mark\nowner\n"), 0644)
+	if !ownerMatchPossible() {
+		t.Error("owner listed, yet not possible")
+	}
+	procMatches = filepath.Join(t.TempDir(), "unreadable")
+	if !ownerMatchPossible() {
+		t.Error("can't tell: should try")
 	}
 }
