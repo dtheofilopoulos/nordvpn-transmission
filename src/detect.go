@@ -172,11 +172,11 @@ func configCandidates(pid int, name string) []string {
 
 // dockerPort: the NAS port Docker publishes a container's port on.
 func dockerPort(pid, port int) int {
-	m := dockerIDRe.FindStringSubmatch(readProc(pid, "cgroup"))
-	if m == nil || which("docker") == "docker" {
+	id := dockerIDRe.FindString(readProc(pid, "cgroup"))
+	if id == "" || which("docker") == "docker" {
 		return 0
 	}
-	out, err := run("docker", "port", m[1], strconv.Itoa(port))
+	out, err := run("docker", "port", id, strconv.Itoa(port))
 	if err != nil {
 		return 0
 	}

@@ -32,7 +32,7 @@ jobs:
 
       - name: Check and test
         run: |
-          cd src && go mod tidy && go vet ./... && go test ./...
+          cd src && go mod tidy && go vet ./... && go test -race ./...
 
       - name: Build the package
         id: build

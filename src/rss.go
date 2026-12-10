@@ -222,7 +222,7 @@ func fetchFeed(raw string) ([]Item, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("the feed answered HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("the feed's site reported an error (%d)", resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
@@ -313,9 +313,17 @@ func saveTransmissionLogin(user, pass string) error {
 
 // rpcCall makes one Transmission RPC call with the stored login.
 func (d *daemon) rpcCall(method string, args any, auth string) (map[string]any, error) {
+	var out map[string]any
+	err := d.rpcInto(method, args, auth, &out)
+	return out, err
+}
+
+// rpcInto decodes the answer's arguments straight into out (a struct for
+// the large torrent lists: one pass, no generic maps in between).
+func (d *daemon) rpcInto(method string, args any, auth string, into any) error {
 	rpc := d.rpcURL()
 	if rpc == "" {
-		return nil, errors.New("Transmission isn't running")
+		return errors.New("Transmission isn't running")
 	}
 	body, _ := json.Marshal(map[string]any{"method": method, "arguments": args})
 	c := &http.Client{Timeout: 30 * time.Second}
@@ -331,7 +339,7 @@ func (d *daemon) rpcCall(method string, args any, auth string) (map[string]any, 
 		}
 		resp, err := c.Do(req)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 		resp.Body.Close()
@@ -340,24 +348,27 @@ func (d *daemon) rpcCall(method string, args any, auth string) (map[string]any, 
 			sid = resp.Header.Get("X-Transmission-Session-Id")
 			continue
 		case 401:
-			return nil, errors.New("Transmission didn't accept the login saved on the NAS; enter it again (RSS feeds → Transmission login)")
+			return errors.New("Transmission didn't accept the login saved on the NAS; enter it again (Settings → On the NAS → RSS feeds → Transmission login)")
 		case 200:
 			var out struct {
-				Result    string         `json:"result"`
-				Arguments map[string]any `json:"arguments"`
+				Result    string          `json:"result"`
+				Arguments json.RawMessage `json:"arguments"`
 			}
 			if err := json.Unmarshal(b, &out); err != nil {
-				return nil, err
+				return err
 			}
 			if out.Result != "success" {
-				return nil, errors.New(out.Result)
+				return errors.New(out.Result)
 			}
-			return out.Arguments, nil
+			if len(out.Arguments) == 0 || into == nil {
+				return nil
+			}
+			return json.Unmarshal(out.Arguments, into)
 		default:
-			return nil, fmt.Errorf("Transmission answered HTTP %d", resp.StatusCode)
+			return fmt.Errorf("Transmission reported an error (%d)", resp.StatusCode)
 		}
 	}
-	return nil, errors.New("Transmission kept asking for a new session")
+	return errors.New("Transmission kept asking for a new session")
 }
 
 func (d *daemon) addTorrent(link, dir string) (string, error) {
@@ -386,7 +397,7 @@ func (e *rssEngine) check(d *daemon, force bool) {
 	feeds := append([]Feed(nil), e.feeds...)
 	e.mu.Unlock()
 	for _, f := range feeds {
-		if !f.Enabled && !force {
+		if !f.Enabled { // "check now" skips the wait, never the off switch
 			continue
 		}
 		e.mu.Lock()

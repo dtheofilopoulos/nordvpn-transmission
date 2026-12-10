@@ -88,6 +88,7 @@ type Orphan struct {
 var orphanScan struct {
 	sync.Mutex
 	found map[string]bool
+	at    time.Time
 }
 
 // scanOrphans lists what sits in Transmission's download folders without
@@ -142,7 +143,7 @@ func (d *daemon) scanOrphans() ([]Orphan, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Size > out[j].Size })
 	orphanScan.Lock()
-	orphanScan.found = found
+	orphanScan.found, orphanScan.at = found, time.Now()
 	orphanScan.Unlock()
 	return out, nil
 }
@@ -171,13 +172,35 @@ func dirSize(p string) int64 {
 // folder's #recycle when it has one (DSM's Recycle Bin), else for good.
 func (d *daemon) deleteOrphans(paths []string) (int, []string, error) {
 	orphanScan.Lock()
-	found := orphanScan.found
+	found, at := orphanScan.found, orphanScan.at
 	orphanScan.Unlock()
 	done := 0
 	var recycled []string
+	if time.Since(at) > 15*time.Minute {
+		return 0, nil, errors.New("That list is more than 15 minutes old. Scan again, then delete.")
+	}
+	// Anything a torrent has started using since the scan stays.
+	list, err := d.torrentsFull(nil, "id", "name", "downloadDir")
+	if err != nil {
+		return 0, nil, err
+	}
+	inUse := map[string]bool{}
+	for _, t := range list {
+		dir := cleanDir(t.DownloadDir)
+		inUse[dir], inUse[dir+"/"+t.Name], inUse[dir+"/"+t.Name+".part"] = true, true, true
+	}
 	for _, p := range paths {
 		if !found[p] {
 			return done, recycled, fmt.Errorf("%s wasn't in the last scan; scan again", p)
+		}
+		for dir := range inUse { // also a torrent that now lives in a folder below it
+			if strings.HasPrefix(dir+"/", p+"/") {
+				inUse[p] = true
+				break
+			}
+		}
+		if inUse[p] {
+			return done, recycled, fmt.Errorf("%s now belongs to a torrent, so it was kept. Scan again.", filepath.Base(p))
 		}
 		hp := d.hostPath(p)
 		parts := strings.SplitN(strings.TrimPrefix(p, "/"), "/", 3) // volume1, share, rest
@@ -514,7 +537,7 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 	mux.HandleFunc("/vpn/create-torrent", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var in MakeRequest
 		if err := readJSON(r, &in, 64<<10); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		if err := d.startMake(in); err != nil {
@@ -532,7 +555,7 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 	mux.HandleFunc("/vpn/servers/test", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		cc := strings.ToUpper(r.URL.Query().Get("country"))
 		if cc != "" && !ccRe.MatchString(cc) {
-			reply(w, 400, map[string]string{"error": "bad country"})
+			reply(w, 400, map[string]string{"error": "Pick a country from the list."})
 			return
 		}
 		if cc == "" {
@@ -551,7 +574,7 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 			Host string `json:"host"`
 		}
 		if err := readJSON(r, &in, 4096); err != nil || (in.Host != "" && !nordHostRe.MatchString(in.Host)) {
-			reply(w, 400, map[string]string{"error": "bad server name"})
+			reply(w, 400, map[string]string{"error": "Pick a server from the list."})
 			return
 		}
 		if err := updateConfig(func(m map[string]any) error {
@@ -599,7 +622,7 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 			Name string `json:"name"`
 		}
 		if err := readJSON(r, &in, 4096); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		auto.mu.Lock()
@@ -643,7 +666,7 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 			ID int `json:"id"`
 		}
 		if err := readJSON(r, &in, 4096); err != nil || in.ID <= 0 {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		n, err := auto.crossSeed(d, in.ID)

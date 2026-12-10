@@ -611,7 +611,7 @@ func (d *daemon) routes() http.Handler {
 			}
 			// JSON only: a plain HTML form on another site can't send it.
 			if method == "POST" && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
-				reply(w, 415, map[string]string{"error": "send JSON (Content-Type: application/json)"})
+				reply(w, 415, map[string]string{"error": "This page is out of date. Reload it."})
 				return
 			}
 			if !d.allowed(r) {
@@ -650,7 +650,7 @@ func (d *daemon) routes() http.Handler {
 			Enabled *bool `json:"enabled"`
 		}
 		if err := body(r, &in); err != nil || in.Enabled == nil {
-			reply(w, 400, map[string]string{"error": `send {"enabled": true|false}`})
+			reply(w, 400, map[string]string{"error": "Choose on or off."})
 			return
 		}
 		if err := setEnabled(*in.Enabled); err != nil {
@@ -695,7 +695,12 @@ func (d *daemon) routes() http.Handler {
 			MailPassword    *string     `json:"smtp_password"`
 		}
 		if err := body(r, &in); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
+			return
+		}
+		// Checked before anything is changed, so a refusal leaves no half-saved settings.
+		if p := in.MailPassword; p != nil && (len(*p) > 500 || strings.ContainsAny(*p, "\r\n")) {
+			reply(w, 400, map[string]string{"error": "That password can't be used: it is too long or has a line break in it."})
 			return
 		}
 		newPort := 0
@@ -765,27 +770,27 @@ func (d *daemon) routes() http.Handler {
 		}
 		// The mail password: replaced when one is sent, removed with email
 		// notifications or with the username.
+		var mailErr error
 		mailOff := in.Mail != nil && (strings.TrimSpace(in.Mail.To) == "" || strings.TrimSpace(in.Mail.User) == "")
 		if mailOff || in.MailPassword != nil {
 			p := ""
 			if !mailOff {
 				p = *in.MailPassword
 			}
-			if len(p) > 500 || strings.ContainsAny(p, "\r\n") {
-				reply(w, 400, map[string]string{"error": "that password can't be used"})
-				return
-			}
-			if err := saveMailPassword(p); err != nil {
-				reply(w, 500, map[string]string{"error": err.Error()})
-				return
-			}
+			// On a failure the rest is already saved, so the port change
+			// below still has to happen.
+			mailErr = saveMailPassword(p)
 		}
 		if in.Token != nil {
 			forgetKey() // the NordLynx key belongs to the account
 			d.reconnect.Store(true)
 			log.Printf("access token replaced")
 		}
-		reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
+		if mailErr != nil {
+			reply(w, 500, map[string]any{"error": "Everything was saved except the mail password: " + mailErr.Error(), "api_port": newPort})
+		} else {
+			reply(w, 200, map[string]any{"ok": true, "api_port": newPort})
+		}
 		if newPort > 0 {
 			writePortFile(newPort)
 			log.Printf("control port changed to %d", newPort)
@@ -820,7 +825,7 @@ func (d *daemon) routes() http.Handler {
 			Feeds []Feed `json:"feeds"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&in); err != nil || len(in.Feeds) > 100 {
-			reply(w, 400, map[string]string{"error": `send {"feeds": [...]} with at most 100 feeds`})
+			reply(w, 400, map[string]string{"error": "That list of feeds can't be saved (100 feeds at most). Reload the page and try again."})
 			return
 		}
 		seen := map[string]bool{}
@@ -849,7 +854,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("/vpn/rss/preview", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var f Feed
 		if err := body(r, &f); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		f.ID = "preview"
@@ -877,7 +882,7 @@ func (d *daemon) routes() http.Handler {
 			Password string `json:"password"`
 		}
 		if err := body(r, &in); err != nil || len(in.Username) > 200 || len(in.Password) > 200 {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		if in.Username != "" || in.Password != "" {
@@ -1208,15 +1213,13 @@ func writeCGIKey() {
 	}
 	k := hex.EncodeToString(b)
 	p := filepath.Join(varDir, "cgi.key")
-	if err := os.WriteFile(p+".tmp", []byte(k+"\n"), 0600); err != nil {
-		return
-	}
+	uid, gid := -1, -1
 	if fi, err := os.Stat(varDir); err == nil {
 		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			_ = os.Chown(p+".tmp", int(st.Uid), int(st.Gid))
+			uid, gid = int(st.Uid), int(st.Gid)
 		}
 	}
-	if os.Rename(p+".tmp", p) == nil {
+	if writeFileAtomic(p, []byte(k+"\n"), 0600, uid, gid) == nil {
 		cgiKeyVal.Lock()
 		cgiKeyVal.v = k
 		cgiKeyVal.Unlock()

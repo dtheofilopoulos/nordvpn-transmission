@@ -40,13 +40,17 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         -H "X-Dsm-Cookie: $HTTP_COOKIE" -H "X-Dsm-Token: $HTTP_X_SYNO_TOKEN" \
         -H "X-Dsm-Remote: $REMOTE_ADDR" -H "X-Dsm-Server: $SERVER_ADDR" \
         -H "X-Dsm-User: $DSM_USER" -H "X-Dsm-Key: $KEY" -H "X-Dsm-Why: $WHY" \
-        "http://127.0.0.1:$PORT/$P")
+        "http://127.0.0.1:$PORT/$P"); RC=$?
 else
     CODE=$(curl -s -m 25 -o "$OUT" -w '%{http_code}' \
         -H "X-Dsm-Cookie: $HTTP_COOKIE" -H "X-Dsm-Token: $HTTP_X_SYNO_TOKEN" \
         -H "X-Dsm-Remote: $REMOTE_ADDR" -H "X-Dsm-Server: $SERVER_ADDR" \
         -H "X-Dsm-User: $DSM_USER" -H "X-Dsm-Key: $KEY" -H "X-Dsm-Why: $WHY" \
-        "http://127.0.0.1:$PORT/$P")
+        "http://127.0.0.1:$PORT/$P"); RC=$?
+fi
+# curl's 28: the helper is there, but this took longer than the limit.
+if [ "${RC:-0}" = "28" ]; then
+    reply 504 '{"error":"That took longer than 25 seconds. It may still finish; check again in a minute."}'
 fi
 if [ "$CODE" = "000" ] || [ ! -s "$OUT" ]; then
     reply 503 '{"error":"helper_down"}'

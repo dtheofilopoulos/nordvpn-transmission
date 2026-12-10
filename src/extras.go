@@ -59,6 +59,8 @@ type trFull struct {
 	AddedDate      int64       `json:"addedDate"`
 	Files          []trFile    `json:"files"`
 	Trackers       []trTracker `json:"trackerStats"`
+	TorrentFile    string      `json:"torrentFile"`
+	MagnetLink     string      `json:"magnetLink"`
 }
 
 func (d *daemon) torrentsFull(ids []int, fields ...string) ([]trFull, error) {
@@ -66,13 +68,11 @@ func (d *daemon) torrentsFull(ids []int, fields ...string) ([]trFull, error) {
 	if ids != nil {
 		args["ids"] = ids
 	}
-	out, err := d.rpcCall("torrent-get", args, transmissionLogin())
-	if err != nil {
-		return nil, err
+	var out struct {
+		Torrents []trFull `json:"torrents"`
 	}
-	var list []trFull
-	err = remarshal(out["torrents"], &list)
-	return list, err
+	err := d.rpcInto("torrent-get", args, transmissionLogin(), &out)
+	return out.Torrents, err
 }
 
 // hasLinks: whether any of a torrent's files has another hard link, that is,
@@ -99,6 +99,13 @@ func (d *daemon) hasLinks(t trFull) bool {
 
 // What trackers say when a torrent was deleted from the site.
 var deadRe = regexp.MustCompile(`(?i)unregistered|not registered|torrent not found|torrent does not exist|unknown torrent|info ?hash not found|torrent has been (deleted|nuked)|trumped|dupe|torrent (is )?not (authorized|allowed)`)
+
+// How long a torrent must stay dead before it is removed, and how many may
+// be dead at once before removal is put on hold.
+const (
+	deadWait      = 24 * time.Hour
+	deadMaxAtOnce = 5
+)
 
 // deadReason: why a torrent is dead, or "".
 func deadReason(t trFull) string {
@@ -133,24 +140,74 @@ func (e *autoEngine) deadRound(d *daemon, deleteData, preview bool) ([]map[strin
 	for _, t := range list {
 		shared[cleanDir(t.DownloadDir)+"/"+t.Name]++
 	}
+	// A tracker that is down or moving can call everything "unregistered"
+	// for a while. So a torrent has to stay dead for a day before it goes,
+	// and when a large part of the list turns dead at once nothing is
+	// removed until that clears.
+	now := time.Now().Unix()
+	type deadOne struct {
+		t   trFull
+		why string
+	}
+	var dead []deadOne
+	for _, t := range list {
+		if why := deadReason(t); why != "" {
+			dead = append(dead, deadOne{t, why})
+		}
+	}
+	e.mu.Lock()
+	// A preview only looks: the day of waiting is counted by the rounds
+	// that run while removal is switched on, and saved as it changes.
+	since := map[string]int64{}
+	for _, x := range dead {
+		since[x.t.Hash] = e.deadSince[x.t.Hash]
+		if since[x.t.Hash] == 0 {
+			since[x.t.Hash] = now
+		}
+	}
+	if !preview {
+		changed := len(since) != len(e.deadSince)
+		for h, t := range since {
+			changed = changed || e.deadSince[h] != t
+		}
+		if changed { // new ones, and ones the tracker knows again or that are gone
+			e.deadSince = since
+			e.saveState()
+		}
+	}
+	held := len(dead) > deadMaxAtOnce && len(dead)*5 > len(list)
+	if held && !e.deadHeld && !preview {
+		e.event("dead", fmt.Sprintf("%d torrents look removed from their trackers at once. That is usually the tracker having trouble, so nothing was removed; this is checked again on its own.", len(dead)))
+		c, _ := loadConfig()
+		go logNotify(c, "download", "Cleanup on hold", fmt.Sprintf("%d torrents look removed from their trackers at once, so nothing was removed.", len(dead)))
+	}
+	if !preview {
+		e.deadHeld = held
+	}
+	e.mu.Unlock()
 	out := []map[string]any{}
 	removed := 0
-	for _, t := range list {
-		why := deadReason(t)
-		if why == "" {
-			continue
-		}
+	for _, x := range dead {
+		t, why := x.t, x.why
+		wait := int64(deadWait/time.Second) - (now - since[t.Hash])
 		withData := deleteData && shared[cleanDir(t.DownloadDir)+"/"+t.Name] == 1
-		out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": withData})
-		if preview {
+		row := map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": withData, "held": held}
+		if wait > 0 {
+			row["wait_hours"] = int((wait + 3599) / 3600)
+		}
+		out = append(out, row)
+		if preview || held || wait > 0 {
 			continue
 		}
+		e.keepRemoved(d, t.ID, "the tracker no longer has it", withData)
 		_, err := d.rpcCall("torrent-remove", map[string]any{"ids": []int{t.ID}, "delete-local-data": withData}, transmissionLogin())
 		e.mu.Lock()
 		if err != nil {
+			e.forgetRemoved(t.Hash)
 			e.event("error", fmt.Sprintf("couldn't remove %s: %v", t.Name, err))
 		} else {
 			removed++
+			delete(e.deadSince, t.Hash)
 			e.event("dead", fmt.Sprintf("%s removed: the tracker no longer has it (%s)", t.Name, why))
 		}
 		e.mu.Unlock()
@@ -340,7 +397,10 @@ func (e *autoEngine) crossRound(d *daemon) {
 		if e.crossed == nil {
 			e.crossed = map[string]int64{}
 		}
-		_, done := e.crossed[t.Hash]
+		at, done := e.crossed[t.Hash]
+		if at < 0 { // the search failed: again once its hour is over
+			done = time.Now().Unix() < -at
+		}
 		e.mu.Unlock()
 		if done {
 			continue
@@ -352,6 +412,85 @@ func (e *autoEngine) crossRound(d *daemon) {
 	}
 }
 
+// crossStart starts the cross-seeds whose check found every piece, and
+// leaves the others paused with a note. A torrent that is neither being
+// checked nor complete may simply not have been checked yet (the request
+// was lost, Transmission restarted): it is sent for checking once more
+// before it is given up on.
+func (e *autoEngine) crossStart(d *daemon) {
+	e.mu.Lock()
+	n := len(e.crossWait)
+	e.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	list, err := d.torrentsFull(nil, "id", "hashString", "name", "status", "leftUntilDone")
+	if err != nil {
+		return
+	}
+	by := map[string]trFull{}
+	for _, t := range list {
+		by[strings.ToLower(t.Hash)] = t
+	}
+	now := time.Now().Unix()
+	var start, verify []trFull
+	e.mu.Lock()
+	changed := false
+	for h, at := range e.crossWait {
+		t, ok := by[h]
+		age := crossAge(now, at)
+		switch {
+		case !ok || age > 7*86400:
+			delete(e.crossWait, h)
+			changed = true
+		case t.Status == 1 || t.Status == 2: // waiting to check, checking
+		case t.LeftUntilDone == 0:
+			start = append(start, t)
+		case age < 60: // the check may not have been queued yet
+		case at > 0:
+			verify = append(verify, t)
+			e.crossWait[h] = -now
+			changed = true
+		default:
+			e.event("crossseed", t.Name+": the cross-seed's files turned out not to be identical, so it was left paused and nothing was written. Remove it from the list.")
+			delete(e.crossWait, h)
+			changed = true
+		}
+	}
+	if changed {
+		e.saveState()
+	}
+	e.mu.Unlock()
+	for _, t := range verify {
+		_, _ = d.rpcCall("torrent-verify", map[string]any{"ids": []int{t.ID}}, transmissionLogin())
+	}
+	if len(start) == 0 {
+		return
+	}
+	ids := make([]int, len(start))
+	for i, t := range start {
+		ids[i] = t.ID
+	}
+	if _, err := d.rpcCall("torrent-start", map[string]any{"ids": ids}, transmissionLogin()); err != nil {
+		return // still waiting: tried again next round
+	}
+	e.mu.Lock()
+	for _, t := range start {
+		delete(e.crossWait, strings.ToLower(t.Hash))
+	}
+	e.saveState()
+	e.mu.Unlock()
+}
+
+// crossAge: how long a cross-seed has been waiting. A negative time marks
+// one that was sent for checking a second time, counted from then.
+func crossAge(now, at int64) int64 {
+	if at < 0 {
+		return now + at
+	}
+	return now - at
+}
+
 // crossSeed searches the indexers for other copies of a torrent with exactly
 // the same files and adds them, seeding from the files already here.
 func (e *autoEngine) crossSeed(d *daemon, id int) (added int, err error) {
@@ -360,12 +499,16 @@ func (e *autoEngine) crossSeed(d *daemon, id int) (added int, err error) {
 		return 0, fmt.Errorf("torrent not found")
 	}
 	t := ts[0]
+	searched := false
 	defer func() {
 		e.mu.Lock()
 		if e.crossed == nil {
 			e.crossed = map[string]int64{}
 		}
 		e.crossed[t.Hash] = time.Now().Unix()
+		if !searched { // a search that failed is tried again in an hour
+			e.crossed[t.Hash] = -(time.Now().Unix() + 3600)
+		}
 		if added > 0 {
 			e.event("crossseed", fmt.Sprintf("%s: %d cross-seed(s) added", t.Name, added))
 		}
@@ -376,6 +519,7 @@ func (e *autoEngine) crossSeed(d *daemon, id int) (added int, err error) {
 	if err != nil {
 		return 0, err
 	}
+	searched = true
 	have := map[string]int64{}
 	for _, f := range t.Files {
 		have[f.Name] = f.Length
@@ -407,8 +551,10 @@ func (e *autoEngine) crossSeed(d *daemon, id int) (added int, err error) {
 			continue
 		}
 		labels := append(append([]string{}, t.Labels...), "cross-seed")
+		// Added paused and checked first: it starts only when every piece is
+		// already here, so nothing is ever written into the shared files.
 		out, err := d.rpcCall("torrent-add", map[string]any{
-			"metainfo": base64.StdEncoding.EncodeToString(b), "download-dir": t.DownloadDir, "labels": labels,
+			"metainfo": base64.StdEncoding.EncodeToString(b), "download-dir": t.DownloadDir, "labels": labels, "paused": true,
 		}, transmissionLogin())
 		if err != nil {
 			continue
@@ -417,6 +563,12 @@ func (e *autoEngine) crossSeed(d *daemon, id int) (added int, err error) {
 			if nid, ok := a["id"].(float64); ok {
 				_, _ = d.rpcCall("torrent-verify", map[string]any{"ids": []int{int(nid)}}, transmissionLogin())
 			}
+			e.mu.Lock()
+			if e.crossWait == nil {
+				e.crossWait = map[string]int64{}
+			}
+			e.crossWait[strings.ToLower(m.Hash)] = time.Now().Unix()
+			e.mu.Unlock()
 			added++
 		}
 	}
@@ -450,6 +602,14 @@ func fetchTorrentFile(link string) ([]byte, error) {
 func (e *autoEngine) extraRound(d *daemon, cfg AutoConfig) {
 	if cfg.DeadOn {
 		_, _ = e.deadRound(d, cfg.DeadData, false)
+	} else {
+		// Switched off: the day of waiting starts afresh when it is switched on.
+		e.mu.Lock()
+		if len(e.deadSince) > 0 || e.deadHeld {
+			e.deadSince, e.deadHeld = nil, false
+			e.saveState()
+		}
+		e.mu.Unlock()
 	}
 	if cfg.StallOn {
 		h := cfg.StallHours

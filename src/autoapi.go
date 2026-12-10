@@ -39,7 +39,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 			SonarrKey *string    `json:"sonarr_key"`
 		}
 		if err := readJSON(r, &in, 64<<10); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		if err := validAuto(&in.Config); err != nil {
@@ -73,7 +73,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 			Rules []CleanRule `json:"rules"`
 		}
 		if err := readJSON(r, &in, 64<<10); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		c := AutoConfig{Cleanup: in.Rules}
@@ -136,6 +136,8 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 	}))
 	d.arrRoutes(mux, guard)
 	d.toolRoutes(mux, guard)
+	d.leakRoutes(mux, guard)
+	d.undoRoutes(mux, guard)
 	mux.HandleFunc("/vpn/shortcut-key", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"key": auto.shortcutKey(false)})
 	}))
@@ -160,7 +162,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 	mux.HandleFunc("/vpn/push/subscribe", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		var in PushSub
 		if err := readJSON(r, &in, 8192); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		if err := push.Add(in); err != nil {
@@ -493,7 +495,7 @@ func (e *autoEngine) search(q string) ([]SearchResult, error) {
 		return nil, fmt.Errorf("%s didn't accept the API key", searchName[kind])
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("%s answered HTTP %d", searchName[kind], resp.StatusCode)
+		return nil, fmt.Errorf("%s reported an error (%d). Its own log says more", searchName[kind], resp.StatusCode)
 	}
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	var out []SearchResult

@@ -78,7 +78,7 @@ func bdecode(b []byte, i int, depth int) (any, int, error) {
 		}
 		n, err := strconv.Atoi(string(b[i : i+colon]))
 		start := i + colon + 1
-		if err != nil || n < 0 || start+n > len(b) {
+		if err != nil || n < 0 || start > len(b) || n > len(b)-start {
 			return nil, 0, errBencode
 		}
 		return string(b[start : start+n]), start + n, nil

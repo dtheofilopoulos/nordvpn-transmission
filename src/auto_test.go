@@ -28,14 +28,14 @@ func TestCleanupPreview(t *testing.T) {
 }
 
 func TestValidAuto(t *testing.T) {
-	ok := AutoConfig{Sort: []SortRule{{" Movies ", "/volume1/video/Movies"}}, Cleanup: []CleanRule{{Ratio: 2}}, JellyURL: "http://10.27.27.100:8096/", Guard: "slow", SearchKind: "prowlarr", SearchURL: "http://10.27.27.100:9696"}
-	if err := validAuto(&ok); err != nil || ok.Sort[0].Label != "Movies" || ok.JellyURL != "http://10.27.27.100:8096" {
+	ok := AutoConfig{Sort: []SortRule{{" Movies ", "/volume1/video/Movies"}}, Cleanup: []CleanRule{{Ratio: 2}}, JellyURL: "http://192.168.1.10:8096/", Guard: "slow", SearchKind: "prowlarr", SearchURL: "http://192.168.1.10:9696"}
+	if err := validAuto(&ok); err != nil || ok.Sort[0].Label != "Movies" || ok.JellyURL != "http://192.168.1.10:8096" {
 		t.Fatal(err, ok)
 	}
 	for _, bad := range []AutoConfig{
 		{Sort: []SortRule{{"Movies", "relative/path"}}},
 		{Cleanup: []CleanRule{{Label: "x"}}},
-		{JellyURL: "10.27.27.100:8096"},
+		{JellyURL: "192.168.1.10:8096"},
 		{Guard: "stop"},
 		{SearchKind: "sonarr"},
 	} {

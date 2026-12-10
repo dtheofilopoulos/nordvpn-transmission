@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -134,5 +135,90 @@ func TestTailFile(t *testing.T) {
 	l, err := tailFile(f, 10)
 	if err != nil || len(l) != 10 || l[9] != "last" {
 		t.Fatal(l, err)
+	}
+}
+
+func TestKeyHint(t *testing.T) {
+	for in, want := range map[string]string{"": "", "short": "", "123456789012345": "", "a1b2c3d4e5f6a7b8": "a7b8", "κλειδίκλειδίκλειδί": "ειδί"} {
+		if got := keyHint(in); got != want {
+			t.Errorf("keyHint(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBencodeHugeLength(t *testing.T) {
+	for _, in := range []string{"9223372036854775807:x", "d4:info9223372036854775800:e", "99999999999999999999:x"} {
+		if _, err := parseTorrent([]byte(in)); err == nil {
+			t.Errorf("parseTorrent(%q) accepted", in)
+		}
+	}
+}
+
+func TestWriteFileAtomicIgnoresPlantedLink(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	_ = os.WriteFile(victim, []byte("keep"), 0600)
+	_ = os.Symlink(victim, filepath.Join(dir, "x.tmp")) // the old fixed temporary name
+	if err := writeFileAtomic(filepath.Join(dir, "x"), []byte("new"), 0644, -1, -1); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Errorf("the linked file was overwritten: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "x")); string(b) != "new" {
+		t.Errorf("x = %q", b)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 3 {
+		t.Errorf("temporary file left behind: %d entries", len(ents))
+	}
+}
+
+func TestCrossAge(t *testing.T) {
+	now := int64(1_800_000_000)
+	if got := crossAge(now, now-90); got != 90 {
+		t.Errorf("first check: %d", got)
+	}
+	if got := crossAge(now, -(now - 30)); got != 30 {
+		t.Errorf("checked again: %d", got)
+	}
+}
+
+func TestDiskResumeAt(t *testing.T) {
+	gb := int64(1) << 30
+	if got := diskResumeAt(5); got != 6*gb {
+		t.Errorf("5 GB: resumes at %d", got)
+	}
+	if got := diskResumeAt(50); got != 55*gb {
+		t.Errorf("50 GB: resumes at %d", got)
+	}
+}
+
+func TestPruneRemoved(t *testing.T) {
+	e := &autoEngine{}
+	now := time.Now()
+	e.removedLog = append(e.removedLog, RemovedTorrent{Hash: "old", At: now.Add(-15 * 24 * time.Hour)})
+	for i := 0; i < removedMax+5; i++ {
+		e.removedLog = append(e.removedLog, RemovedTorrent{Hash: fmt.Sprint(i), At: now})
+	}
+	e.pruneRemoved()
+	if len(e.removedLog) != removedMax || e.removedLog[0].Hash != "5" {
+		t.Errorf("kept %d, first %q", len(e.removedLog), e.removedLog[0].Hash)
+	}
+}
+
+func TestReadTorrentFileRefusesLinks(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret")
+	_ = os.WriteFile(secret, []byte("d4:infod4:name1:xee"), 0600)
+	link := filepath.Join(dir, "x.torrent")
+	_ = os.Symlink(secret, link)
+	if b := readTorrentFile(link); b != nil {
+		t.Errorf("read through a link: %q", b)
+	}
+	if b := readTorrentFile(secret); b == nil {
+		t.Error("a regular file wasn't read")
+	}
+	if b := readTorrentFile(dir); b != nil {
+		t.Error("read a folder")
 	}
 }

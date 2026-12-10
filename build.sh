@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds out/NordVPNTransmission-<version>-<build>.spk
+# Builds out/NordVPN_Transmission_<version>-<build>.spk
 #   ./build.sh [build-number]
 set -e
 cd "$(dirname "$0")"

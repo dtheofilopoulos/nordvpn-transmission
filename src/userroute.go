@@ -214,7 +214,7 @@ func (u *userRoute) apply(uid int, full bool) {
 			u.noOwnerLogged = true
 			log.Printf("routing by user isn't available: this NAS's kernel has no owner match; Transmission's connections stay on the VPN by its bind address")
 		}
-		u.uid, u.why, u.checked = -1, "this NAS's kernel can't route by user, so DNS lookups use the NAS's own DNS (Transmission's connections still go through the VPN)", true
+		u.uid, u.why, u.checked = -1, "On this NAS model, name lookups use the NAS's own DNS. Downloads and uploads still go through the VPN.", true
 		return
 	}
 	removeUserRules()

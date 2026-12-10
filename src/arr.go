@@ -75,7 +75,7 @@ func (c arrConn) do(method, path string, body any, out any) error {
 	case resp.StatusCode == 404:
 		return errNotFound
 	case resp.StatusCode/100 != 2:
-		return fmt.Errorf("%s answered HTTP %d%s", arrName[c.app], resp.StatusCode, arrMessage(b))
+		return fmt.Errorf("%s reported an error (%d)%s. Its own log says more", arrName[c.app], resp.StatusCode, arrMessage(b))
 	}
 	if out != nil {
 		if err := json.Unmarshal(b, out); err != nil {
@@ -370,7 +370,7 @@ func (d *daemon) arrRoutes(mux *http.ServeMux, guard guardFunc) {
 			Key string `json:"key"`
 		}
 		if err := readJSON(r, &in, 4096); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		o, err := auto.arrTest(in.App, in.URL, in.Key)
@@ -402,7 +402,7 @@ func (d *daemon) arrRoutes(mux *http.ServeMux, guard guardFunc) {
 			ID  int    `json:"id"`
 		}
 		if err := readJSON(r, &in, 4096); err != nil {
-			reply(w, 400, map[string]string{"error": "bad request"})
+			reply(w, 400, map[string]string{"error": "That didn't arrive properly. Reload the page and try again."})
 			return
 		}
 		title, action, err := auto.arrAdd(in.App, in.ID)

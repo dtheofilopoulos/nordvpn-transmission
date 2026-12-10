@@ -11,8 +11,8 @@
 //     including the web interface, keeps using the normal connection.
 //
 // DSM 7 packages can't run as root, so the package only records whether it is
-// started or stopped. This program runs as root (from a Task Scheduler boot-up
-// task) and does the privileged work.
+// started or stopped. This program runs as root (started by the package's boot
+// service, see scripts/root-helper.sh) and does the privileged work.
 package main
 
 import (
@@ -35,6 +35,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,7 +185,7 @@ const heartbeat = 10 * time.Minute
 // heartbeat otherwise.
 func writeStatus(s *Status) {
 	s.Version = version
-	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts", "push", "arr", "logs", "backup", "orphans", "create-torrent", "latency", "dead", "stalled", "tracker-rules", "cross-seed", "dns-filter"}
+	s.Features = []string{"rss", "history", "notify", "webui-update", "automation", "search", "usage", "shortcuts", "push", "arr", "logs", "backup", "orphans", "create-torrent", "latency", "dead", "stalled", "tracker-rules", "cross-seed", "dns-filter", "leak-test", "disk-guard", "undo-removed"}
 	s.Heartbeat = int(heartbeat / time.Second)
 	s.Updated = time.Now().UTC()
 	cmp := *s
@@ -204,16 +205,50 @@ func writeStatus(s *Status) {
 	}
 }
 
+// keep runs a background job for the life of the helper: an unexpected
+// fault in one of them is logged and the job starts again, so it can never
+// take the VPN down with it.
+func keep(name string, job func()) {
+	for {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("%s stopped unexpectedly (%v); starting it again\n%s", name, r, debug.Stack())
+				}
+			}()
+			job()
+		}()
+		time.Sleep(30 * time.Second)
+	}
+}
+
+// writeFileAtomic replaces a file in one step. The temporary file gets a
+// random name and is created exclusively, and owner and mode are set on the
+// open file: nothing planted in a folder another user can write to (a link
+// named like the temporary file) can redirect what root writes.
 func writeFileAtomic(path string, data []byte, mode os.FileMode, uid, gid int) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if uid >= 0 {
-		_ = os.Chown(tmp, uid, gid)
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if err == nil && uid >= 0 {
+		_ = f.Chown(uid, gid)
 	}
-	_ = os.Chmod(tmp, mode)
-	return os.Rename(tmp, path)
+	if err == nil {
+		_ = f.Chmod(mode) // some shared folders (exFAT, NTFS, network) have no modes
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // ---------------------------------------------------------------------------
@@ -301,7 +336,7 @@ func apiGet(path string, token string, out any) error {
 		return errors.New("NordVPN rejected the access token. Create a new one in your Nord Account (NordVPN → Manual setup → Access token) and paste it in the settings panel")
 	}
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("NordVPN API %s: HTTP %d", path, resp.StatusCode)
+		return fmt.Errorf("NordVPN's service isn't answering properly right now (error %d). This is tried again on its own; there is nothing to do", resp.StatusCode)
 	}
 	return json.Unmarshal(body, out)
 }
@@ -314,6 +349,15 @@ func forgetKey() {
 	defer keyMu.Unlock()
 	_ = os.Remove(keyPath)
 	_ = os.Remove(keyPath + ".token")
+	keyFail.n, keyFail.tag, keyFail.until = 0, "", time.Time{} // a token saved again is tried at once
+}
+
+// keyFail: the last failed key request (guarded by keyMu).
+var keyFail struct {
+	n     int
+	tag   string
+	err   error
+	until time.Time
 }
 
 // privateKey returns the account's NordLynx key, fetched once and stored.
@@ -331,15 +375,27 @@ func privateKey(token string) (string, error) {
 			return string(bytes.TrimSpace(b)), nil
 		}
 	}
+	// After a refusal or an outage NordVPN is asked again less and less
+	// often (10 s up to 5 min), not on every round. A new token asks at once.
+	if keyFail.tag == tokTag && time.Now().Before(keyFail.until) {
+		return "", keyFail.err
+	}
 	var cred struct {
 		Key string `json:"nordlynx_private_key"`
 	}
-	if err := apiGet("/users/services/credentials", token, &cred); err != nil {
+	err := apiGet("/users/services/credentials", token, &cred)
+	if err == nil && cred.Key == "" {
+		err = errors.New("NordVPN didn't return a NordLynx key for this account")
+	}
+	if err != nil {
+		if keyFail.tag != tokTag {
+			keyFail.n = 0
+		}
+		keyFail.n++
+		keyFail.tag, keyFail.err, keyFail.until = tokTag, err, time.Now().Add(backoff(keyFail.n))
 		return "", err
 	}
-	if cred.Key == "" {
-		return "", errors.New("NordVPN didn't return a NordLynx key for this account")
-	}
+	keyFail.n, keyFail.tag = 0, ""
 	_ = os.MkdirAll(rootDir, 0700)
 	_ = writeFileAtomic(keyPath, []byte(cred.Key+"\n"), 0600, 0, 0)
 	_ = writeFileAtomic(keyPath+".token", []byte(tokTag+"\n"), 0600, 0, 0)
@@ -379,7 +435,35 @@ func countryID(code string) (int, error) {
 }
 
 // servers returns P2P servers that support NordLynx, best first.
+// servers: NordVPN's recommended servers, or, when its service can't be
+// reached (an outage there, or no name lookups while the tunnel is down),
+// the last list it gave for this location. Reconnecting never depends on
+// that service being up.
 func servers(country string) ([]Server, error) {
+	tag := "any"
+	if country != "" && ccRe.MatchString(strings.ToUpper(country)) {
+		tag = strings.ToLower(country)
+	}
+	cache := filepath.Join(rootDir, "servers-"+tag+".json")
+	list, err := serversLive(country)
+	if err == nil {
+		if b, e := json.Marshal(list); e == nil {
+			_ = os.MkdirAll(rootDir, 0700)
+			_ = writeFileAtomic(cache, b, 0600, 0, 0)
+		}
+		return list, nil
+	}
+	var old []Server
+	if fi, e := os.Stat(cache); e == nil && time.Since(fi.ModTime()) < 30*24*time.Hour {
+		if b, e := os.ReadFile(cache); e == nil && json.Unmarshal(b, &old) == nil && len(old) > 0 {
+			log.Printf("NordVPN's server list can't be fetched (%v); using the last one", err)
+			return old, nil
+		}
+	}
+	return nil, err
+}
+
+func serversLive(country string) ([]Server, error) {
 	q := url.Values{}
 	q.Set("filters[servers_technologies][identifier]", "wireguard_udp")
 	q.Set("filters[servers_groups][identifier]", "legacy_p2p")
@@ -1427,6 +1511,9 @@ func (d *daemon) step() {
 	s.Notify = &NotifyStatus{DSM: np.DSM, DSMAvailable: which("synodsmnotify") != "synodsmnotify", VPN: np.VPN, Downloads: np.Downloads,
 		MailTo: np.Mail.To, MailHost: np.Mail.Host, MailPort: np.Mail.Port, MailUser: np.Mail.User, MailFrom: np.Mail.From, MailPassword: mailPassword() != ""}
 	s.APIPort = apiPort(cfg)
+	// Registered first, so that every way out of this round is seen by the
+	// "VPN lost" and "VPN back" notifications.
+	defer d.vw.update(cfg, s)
 	s.Account = ""
 	if len(cfg.Token) >= 4 {
 		s.Account = "…" + cfg.Token[len(cfg.Token)-4:]
@@ -1514,11 +1601,13 @@ func (d *daemon) step() {
 	key, err := privateKey(cfg.Token)
 	if err != nil {
 		s.Error = err.Error()
+		s.Connected, s.Secure = false, false
 		_ = killSwitch()
 		return
 	}
 	if err := d.tun.up(key, full); err != nil {
 		s.Error = err.Error()
+		s.Connected, s.Secure = false, false
 		_ = killSwitch()
 		return
 	}
@@ -1616,7 +1705,6 @@ func (d *daemon) step() {
 	}
 	s.HandshakeAgo = age
 	s.Secure = s.Connected && s.Transmission.Found && s.Transmission.Bound
-	defer d.vw.update(cfg, s)
 	s.ConnectedSince, s.RxBytes, s.TxBytes, s.ServerCountry = nil, 0, 0, ""
 	if s.Connected {
 		since := d.tun.since.UTC().Truncate(time.Second)
@@ -1650,7 +1738,7 @@ func ruleExists() bool {
 
 func runDaemon() error {
 	if os.Geteuid() != 0 {
-		return errors.New("must run as root (use a Task Scheduler boot-up task with user root)")
+		return errors.New("must run as root (the package's boot service does that; see root-helper.sh)")
 	}
 	_ = os.MkdirAll(rootDir, 0700)
 	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
@@ -1674,10 +1762,10 @@ func runDaemon() error {
 	go d.serveAPI(port)
 	// Fetch NordVPN's country list early (it's large), so the web UI's
 	// country picker is filled straight away; refresh it daily.
-	go d.watchDownloads()
-	go d.runRSS()
-	go d.runAutomation()
-	go d.watchWebUI()
+	go keep("downloads watch", d.watchDownloads)
+	go keep("RSS", d.runRSS)
+	go keep("automation", d.runAutomation)
+	go keep("web UI watch", d.watchWebUI)
 	if os.Getenv("NORDVPND_VARDIR") == "" {
 		go watchSource()
 	}
@@ -1711,6 +1799,7 @@ func runDaemon() error {
 					pendSince = time.Now()
 				} else {
 					log.Printf("version %s installed; switching to it", out)
+					d.saveCounters()
 					if d.tun.dev != nil {
 						d.tun.dev.Close()
 					}
@@ -1733,13 +1822,19 @@ func runDaemon() error {
 		d.snap = d.status
 		d.mu.Unlock()
 		publishToWebUI(d.tr, &d.status)
-		if d.packageGone() && d.tun.dev == nil && !ruleExists() {
+		// Half an hour without the package, not just the few minutes an
+		// upgrade takes: a slow upgrade or repair must never cost the saved
+		// logins and keys.
+		if d.packageGone() && time.Since(d.goneSince) > 30*time.Minute && d.tun.dev == nil && !ruleExists() {
 			if _, err := os.Stat(backupPath); err != nil {
 				log.Printf("package removed; exiting")
 				publishToWebUI(d.tr, nil)
-				// The account's key and status go with the package.
+				// The account's key, the saved logins and keys, and the
+				// status go with the package.
 				forgetKey()
-				_ = os.Remove(filepath.Join(rootDir, "status.json"))
+				for _, p := range []string{rssLoginPath(), mailPasswordPath(), autoSecPath(), pushKeyPath(), pushSubsPath(), filepath.Join(rootDir, "status.json")} {
+					_ = os.Remove(p)
+				}
 				return nil
 			}
 		}
@@ -1748,14 +1843,7 @@ func runDaemon() error {
 			// Leave the kill switch in place: Transmission stays off the
 			// internet until the tunnel is back or the package is stopped.
 			log.Printf("stopping (kill switch stays on)")
-			d.hist.mu.Lock()
-			d.hist.save()
-			d.hist.mu.Unlock()
-			auto.mu.Lock()
-			if auto.loaded {
-				auto.saveUsage()
-			}
-			auto.mu.Unlock()
+			d.saveCounters()
 			if d.tun.dev != nil {
 				d.tun.dev.Close()
 			}
@@ -1763,6 +1851,22 @@ func runDaemon() error {
 		case <-tick.C:
 		case <-d.wake:
 		}
+	}
+}
+
+// saveCounters writes the connection history and the usage totals, before
+// the helper stops or hands over to a new version.
+func (d *daemon) saveCounters() {
+	d.hist.mu.Lock()
+	d.hist.save()
+	d.hist.mu.Unlock()
+	// Never waited for: stopping and upgrading must not hang on a job
+	// that is busy (or that a fault left holding the lock).
+	if auto.mu.TryLock() {
+		if auto.loaded {
+			auto.saveUsage()
+		}
+		auto.mu.Unlock()
 	}
 }
 

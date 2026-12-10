@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.5.0
+- Check for leaks: looks at the address others see compared with your own, every connection Transmission has open, the kill switch and name lookups, and gives each a plain verdict
+- Reconnects during a NordVPN outage: when NordVPN's service can't be reached, the last server list it gave is used
+- Torrents the tracker no longer has are removed only after a full day of being gone, and never in bulk: when many turn up at once (a tracker in trouble), removal waits and you are told
+- Cross-seeds are added paused and checked first; they start only when every piece is already here, so nothing is written into shared files
+- The streaming guard always undoes what it did: also after the helper restarts, after Transmission restarts, and when Jellyfin stops answering mid-film
+- A feed that is switched off is never checked, also not by "check now" or when the feed list is saved
+- Leftover files: a scan older than 15 minutes has to be repeated before deleting, and anything a torrent has started using since is kept
+- Low-disk guard: below the free space you choose, downloads are paused (seeding goes on) and start again by themselves when there is room
+- Put back: what cleanup removes is kept for two weeks (the torrent, where it was, its labels) and can be put back from the web UI
+- Large libraries: between full checks every 10 minutes, sorting only looks at what Transmission reports as recently active, and torrent lists are read in one pass
+- Saved API keys can be recognised by their last four characters
+- "VPN lost" is also sent when the access token is refused or the tunnel can't be brought up
+- A refused or unreachable NordVPN account is asked again less and less often (up to every 5 minutes), not every 5 seconds
+- Fixed: finding services on the NAS failed when one of them ran in Docker
+- Fixed: a damaged .torrent file from an indexer could stop the helper; background jobs now restart on their own after any fault
+- Fixed: restoring a backup could move the control port away from the one in use; a refused mail password no longer leaves settings half saved
+- Files the helper writes into folders other users can write to can no longer be redirected by a planted link
+- Removing the package also removes the saved logins and keys
+- Clearer messages throughout ("Pick a server from the list", what to do when NordVPN, Prowlarr, Radarr or a feed reports an error; the settings window says when something took too long)
+
 ## 2.4.1
 - The web UI can ask which services run on the NAS without setting them up, so it only shows Jellyfin, Prowlarr, Jackett, Radarr or Sonarr when they are there or set up
 - Messages point to Settings → Sorting & cleanup, where those settings now are in Transmissionic

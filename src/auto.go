@@ -93,6 +93,7 @@ type AutoConfig struct {
 	BackupSecrets bool   `json:"backup_secrets,omitempty"`
 	// DNS filter for Transmission's lookups: "" (NordVPN) or "adguard".
 	DNSFilter string `json:"dns_filter,omitempty"`
+	DiskMinGB int    `json:"disk_min_gb,omitempty"` // pause downloads below this much free space; 0 = off
 }
 
 type autoSecrets struct {
@@ -125,9 +126,10 @@ type autoEngine struct {
 	events  []AutoEvent
 	errText string // the last problem, shown in the settings
 
-	guardOn      bool  // our streaming guard is applied
-	guardTurtle  bool  // we switched slow speeds on (to switch them off again)
-	guardStopped []int // torrents we paused
+	guardOn      bool      // our streaming guard is applied
+	guardTurtle  bool      // we switched slow speeds on (to switch them off again)
+	guardStopped []string  // torrents we paused, by hash (ids change when Transmission restarts)
+	guardErrAt   time.Time // since when Jellyfin hasn't answered while the guard is on
 	lastPlay     time.Time
 	playing      string // what Jellyfin is playing, for the status
 
@@ -137,13 +139,21 @@ type autoEngine struct {
 	usageSaved   time.Time
 	usageSampled time.Time
 
-	lastClean  time.Time
-	lastExtra  time.Time
-	stall      map[string]*stallMark // downloads watched for progress
-	tracked    map[string]int64      // torrents a tracker rule was applied to
-	crossed    map[string]int64      // torrents checked for cross-seeds
-	rescanAt   time.Time             // a Jellyfin rescan is due at this time
-	lastRescan time.Time
+	lastClean   time.Time
+	lastFull    time.Time // the last time the whole list was fetched for sorting
+	lastDisk    time.Time
+	diskLow     bool             // the low-space guard has paused downloads
+	diskStopped []string         // what it paused, by hash
+	removedLog  []RemovedTorrent // what automation removed, to put back
+	lastExtra   time.Time
+	stall       map[string]*stallMark // downloads watched for progress
+	tracked     map[string]int64      // torrents a tracker rule was applied to
+	crossed     map[string]int64      // torrents checked for cross-seeds
+	crossWait   map[string]int64      // cross-seeds added paused, being verified
+	deadSince   map[string]int64      // when a torrent's trackers first said it was gone
+	deadHeld    bool                  // too many at once: removal is on hold
+	rescanAt    time.Time             // a Jellyfin rescan is due at this time
+	lastRescan  time.Time
 }
 
 var auto = &autoEngine{}
@@ -167,10 +177,18 @@ func (e *autoEngine) load() {
 	}
 	if b, err := os.ReadFile(autoStatePath()); err == nil {
 		var st struct {
-			Moved   map[string]int64 `json:"moved"`
-			Events  []AutoEvent      `json:"events"`
-			Tracked map[string]int64 `json:"tracked"`
-			Crossed map[string]int64 `json:"crossed"`
+			Moved        map[string]int64 `json:"moved"`
+			Events       []AutoEvent      `json:"events"`
+			Tracked      map[string]int64 `json:"tracked"`
+			Crossed      map[string]int64 `json:"crossed"`
+			CrossWait    map[string]int64 `json:"cross_wait"`
+			DiskLow      bool             `json:"disk_low"`
+			DiskStopped  []string         `json:"disk_stopped"`
+			Removed      []RemovedTorrent `json:"removed"`
+			GuardOn      bool             `json:"guard_on"`
+			GuardTurtle  bool             `json:"guard_turtle"`
+			GuardStopped []string         `json:"guard_stopped"`
+			DeadSince    map[string]int64 `json:"dead_since"`
 		}
 		if json.Unmarshal(b, &st) == nil {
 			if st.Moved != nil {
@@ -178,6 +196,11 @@ func (e *autoEngine) load() {
 			}
 			e.events = st.Events
 			e.tracked, e.crossed = st.Tracked, st.Crossed
+			e.crossWait, e.deadSince = st.CrossWait, st.DeadSince
+			// What the streaming guard did survives a restart of the helper,
+			// so it is always undone.
+			e.guardOn, e.guardTurtle, e.guardStopped = st.GuardOn, st.GuardTurtle, st.GuardStopped
+			e.diskLow, e.diskStopped, e.removedLog = st.DiskLow, st.DiskStopped, st.Removed
 		}
 	}
 	if b, err := os.ReadFile(usagePath()); err == nil {
@@ -202,15 +225,18 @@ func (e *autoEngine) saveState() {
 	cut := time.Now().AddDate(-1, 0, 0).Unix()
 	for _, m := range []map[string]int64{e.moved, e.tracked, e.crossed} {
 		for h, t := range m {
-			if t < cut {
+			if t < cut && t > -cut { // (a negative time: "not before", see crossRound)
 				delete(m, h)
 			}
 		}
 	}
+	e.pruneRemoved()
 	if len(e.events) > 100 {
 		e.events = e.events[len(e.events)-100:]
 	}
-	b, _ := json.Marshal(map[string]any{"moved": e.moved, "events": e.events, "tracked": e.tracked, "crossed": e.crossed})
+	b, _ := json.Marshal(map[string]any{"moved": e.moved, "events": e.events, "tracked": e.tracked, "crossed": e.crossed, "cross_wait": e.crossWait, "dead_since": e.deadSince,
+		"disk_low": e.diskLow, "disk_stopped": e.diskStopped, "removed": e.removedLog,
+		"guard_on": e.guardOn, "guard_turtle": e.guardTurtle, "guard_stopped": e.guardStopped})
 	_ = os.MkdirAll(rootDir, 0700)
 	_ = writeFileAtomic(autoStatePath(), b, 0600, 0, 0)
 }
@@ -258,18 +284,24 @@ type trTorrent struct {
 }
 
 func (d *daemon) torrents(fields ...string) ([]trTorrent, error) {
+	return d.torrentsOf(nil, fields...)
+}
+
+// torrentsOf: ids is nil for all, a list of ids, or "recently-active".
+func (d *daemon) torrentsOf(ids any, fields ...string) ([]trTorrent, error) {
 	if len(fields) == 0 {
 		fields = []string{"id", "hashString", "name", "labels", "percentDone", "leftUntilDone", "downloadDir", "status",
 			"uploadRatio", "doneDate", "secondsSeeding"}
 	}
-	out, err := d.rpcCall("torrent-get", map[string]any{"fields": fields}, transmissionLogin())
-	if err != nil {
-		return nil, err
+	args := map[string]any{"fields": fields}
+	if ids != nil {
+		args["ids"] = ids
 	}
-	b, _ := json.Marshal(out["torrents"])
-	var list []trTorrent
-	err = json.Unmarshal(b, &list)
-	return list, err
+	var out struct {
+		Torrents []trTorrent `json:"torrents"`
+	}
+	err := d.rpcInto("torrent-get", args, transmissionLogin(), &out)
+	return out.Torrents, err
 }
 
 // finished: downloaded completely and not being checked.
@@ -311,7 +343,7 @@ func (e *autoEngine) jellyfin(method, path string) ([]byte, error) {
 	case resp.StatusCode == 401 || resp.StatusCode == 403:
 		return nil, errors.New("Jellyfin didn't accept the API key")
 	case resp.StatusCode/100 != 2:
-		return nil, fmt.Errorf("Jellyfin answered HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("Jellyfin reported an error (%d). Check the address and the API key", resp.StatusCode)
 	}
 	return b, nil
 }
@@ -371,11 +403,29 @@ func (e *autoEngine) round(d *daemon) {
 		return // Transmission isn't running
 	}
 	e.guard(d, cfg)
+	e.crossStart(d)
 	now := time.Now()
 	sortDue := cfg.SortOn && len(cfg.Sort) > 0
 	cleanDue := cfg.CleanOn && len(cfg.Cleanup) > 0 && now.Sub(e.lastClean) >= 10*time.Minute
+	if now.Sub(e.lastDisk) >= time.Minute {
+		e.lastDisk = now
+		e.diskRound(d, cfg)
+	}
 	if sortDue || cleanDue {
-		list, err := d.torrents()
+		// The whole list every 10 minutes; in between only what Transmission
+		// reports as recently active, which is where a torrent that has just
+		// finished shows up. With thousands of torrents that is the
+		// difference between megabytes every 20 seconds and a few lines.
+		full := cleanDue || now.Sub(e.lastFull) >= 10*time.Minute
+		var list []trTorrent
+		var err error
+		if full {
+			if list, err = d.torrents(); err == nil {
+				e.lastFull = now
+			}
+		} else {
+			list, err = d.torrentsOf("recently-active")
+		}
 		e.mu.Lock()
 		if err != nil {
 			e.errText = err.Error()
@@ -491,9 +541,11 @@ func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, pre
 			}
 			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": r.DeleteData})
 			if !preview {
+				e.keepRemoved(d, t.ID, why, r.DeleteData)
 				_, err := d.rpcCall("torrent-remove", map[string]any{"ids": []int{t.ID}, "delete-local-data": r.DeleteData}, transmissionLogin())
 				e.mu.Lock()
 				if err != nil {
+					e.forgetRemoved(t.Hash)
 					e.event("error", fmt.Sprintf("couldn't remove %s: %v", t.Name, err))
 				} else {
 					what := "removed"
@@ -537,9 +589,19 @@ func (e *autoEngine) guard(d *daemon, cfg AutoConfig) {
 	e.mu.Lock()
 	if err != nil {
 		e.errText = err.Error()
+		// Jellyfin gone quiet mid-film (crashed, stopped, updating): don't
+		// hold Transmission back for ever.
+		if e.guardErrAt.IsZero() {
+			e.guardErrAt = time.Now()
+		}
+		giveUp := e.guardOn && time.Since(e.guardErrAt) > 5*time.Minute
 		e.mu.Unlock()
+		if giveUp {
+			e.release(d)
+		}
 		return
 	}
+	e.guardErrAt = time.Time{}
 	e.playing = playing
 	if playing != "" {
 		e.lastPlay = time.Now()
@@ -559,15 +621,15 @@ func (e *autoEngine) apply(d *daemon, mode, playing string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if mode == "pause" {
-		list, err := d.torrents("id", "status")
+		list, err := d.torrents("id", "hashString", "status")
 		if err != nil {
 			e.errText = err.Error()
 			return
 		}
-		var ids []int
+		var ids []string
 		for _, t := range list {
 			if t.Status == 4 || t.Status == 6 || t.Status == 3 || t.Status == 5 { // downloading, seeding, queued
-				ids = append(ids, t.ID)
+				ids = append(ids, t.Hash)
 			}
 		}
 		if len(ids) > 0 {
@@ -615,7 +677,7 @@ func (e *autoEngine) release(d *daemon) {
 		}
 		e.event("guard", "Playback stopped: normal speeds again")
 	}
-	e.guardOn, e.guardTurtle, e.guardStopped, e.playing = false, false, nil, ""
+	e.guardOn, e.guardTurtle, e.guardStopped, e.playing, e.guardErrAt = false, false, nil, "", time.Time{}
 	e.saveState()
 }
 
@@ -703,7 +765,7 @@ func validAuto(c *AutoConfig) error {
 		}
 		p, err := url.Parse(*u)
 		if err != nil || (p.Scheme != "http" && p.Scheme != "https") || p.Host == "" {
-			return fmt.Errorf("%q: use the full address, like http://10.27.27.100:8096", *u)
+			return fmt.Errorf("%q: use the full address, like http://192.168.1.10:8096", *u)
 		}
 	}
 	if c.Guard != "" && c.Guard != "slow" && c.Guard != "pause" {
@@ -732,6 +794,9 @@ func validAuto(c *AutoConfig) error {
 	}
 	if c.BackupDays < 0 || c.BackupDays > 365 || c.BackupKeep < 0 || c.BackupKeep > 365 {
 		return errors.New("backup schedule out of range")
+	}
+	if c.DiskMinGB < 0 || c.DiskMinGB > 100000 {
+		return errors.New("The free space to keep is a number of GB, 0 to switch it off.")
 	}
 	if c.DNSFilter != "" && c.DNSFilter != "adguard" {
 		return errors.New("DNS filter must be off or adguard")
@@ -781,16 +846,18 @@ func (e *autoEngine) saveSecrets() error {
 }
 
 type autoView struct {
-	Config      AutoConfig  `json:"config"`
-	JellyKey    bool        `json:"jellyfin_key"`
-	SearchKey   bool        `json:"search_key"`
-	RadarrKey   bool        `json:"radarr_key"`
-	SonarrKey   bool        `json:"sonarr_key"`
-	Login       bool        `json:"login"`
-	Events      []AutoEvent `json:"events"`
-	Error       string      `json:"error,omitempty"`
-	Playing     string      `json:"playing,omitempty"`
-	GuardActive bool        `json:"guard_active"`
+	Config    AutoConfig `json:"config"`
+	JellyKey  bool       `json:"jellyfin_key"`
+	SearchKey bool       `json:"search_key"`
+	RadarrKey bool       `json:"radarr_key"`
+	SonarrKey bool       `json:"sonarr_key"`
+	// The last characters of each saved key, so the page can show which one it is.
+	KeyHints    map[string]string `json:"key_hints"`
+	Login       bool              `json:"login"`
+	Events      []AutoEvent       `json:"events"`
+	Error       string            `json:"error,omitempty"`
+	Playing     string            `json:"playing,omitempty"`
+	GuardActive bool              `json:"guard_active"`
 }
 
 func (e *autoEngine) view() autoView {
@@ -806,7 +873,8 @@ func (e *autoEngine) view() autoView {
 		ev[i], ev[j] = ev[j], ev[i]
 	}
 	return autoView{Config: e.cfg, JellyKey: e.sec.JellyKey != "", SearchKey: e.sec.SearchKey != "",
-		RadarrKey: e.sec.RadarrKey != "", SonarrKey: e.sec.SonarrKey != "", Login: transmissionLogin() != "",
+		RadarrKey: e.sec.RadarrKey != "", SonarrKey: e.sec.SonarrKey != "",
+		KeyHints: map[string]string{"jellyfin": keyHint(e.sec.JellyKey), "search": keyHint(e.sec.SearchKey), "radarr": keyHint(e.sec.RadarrKey), "sonarr": keyHint(e.sec.SonarrKey)}, Login: transmissionLogin() != "",
 		Events: ev, Error: e.errText, Playing: e.playing, GuardActive: e.guardOn}
 }
 
@@ -828,4 +896,13 @@ func (e *autoEngine) testJellyfin(u, key string) (string, error) {
 	}
 	_ = json.Unmarshal(b, &info)
 	return strings.TrimSpace(info.ServerName + " " + info.Version), nil
+}
+
+// keyHint: the last four characters of a key, or "" (short keys show nothing).
+func keyHint(k string) string {
+	r := []rune(k)
+	if len(r) < 16 {
+		return ""
+	}
+	return string(r[len(r)-4:])
 }

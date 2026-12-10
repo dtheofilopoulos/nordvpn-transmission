@@ -211,10 +211,15 @@ func (d *daemon) restoreBackup(dir, name string) ([]string, error) {
 			if json.Unmarshal(b, &m) != nil {
 				continue
 			}
-			if _, ok := m["token"]; !ok {
-				if cur, err := loadConfig(); err == nil && cur.Token != "" {
-					m["token"] = cur.Token
-				}
+			cur, curErr := loadConfig()
+			if _, ok := m["token"]; !ok && curErr == nil && cur.Token != "" {
+				m["token"] = cur.Token
+			}
+			// The control port stays as it is now: the helper is listening
+			// on it, and the DSM window and the web UI are using it.
+			delete(m, "api_port")
+			if curErr == nil && cur.APIPort > 0 {
+				m["api_port"] = cur.APIPort
 			}
 			b, _ = json.MarshalIndent(m, "", "  ")
 		}
