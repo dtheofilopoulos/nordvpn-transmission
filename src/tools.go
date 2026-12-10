@@ -472,7 +472,7 @@ func (d *daemon) testServers(country string) ([]ServerTest, error) {
 	wg.Wait()
 	cfg, _ := loadConfig()
 	d.mu.Lock()
-	cur := d.status.Server
+	cur := d.snap.Server
 	d.mu.Unlock()
 	out := make([]ServerTest, 0, len(list))
 	for _, s := range list {

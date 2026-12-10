@@ -172,6 +172,7 @@ func (e *autoEngine) load() {
 	if b, err := os.ReadFile(autoPath()); err == nil {
 		_ = json.Unmarshal(b, &e.cfg)
 	}
+	dnsFilter.Store(e.cfg.DNSFilter)
 	if b, err := os.ReadFile(autoSecPath()); err == nil {
 		_ = json.Unmarshal(b, &e.sec)
 	}
@@ -616,43 +617,56 @@ func (e *autoEngine) guard(d *daemon, cfg AutoConfig) {
 	}
 }
 
+// apply and release talk to Transmission without holding the engine's
+// lock (a slow Transmission must not stall the settings page or the VPN
+// loop); they run only from the automation round, one at a time.
 func (e *autoEngine) apply(d *daemon, mode, playing string) {
 	login := transmissionLogin()
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	fail := func(err error) {
+		e.mu.Lock()
+		e.errText = err.Error()
+		e.mu.Unlock()
+	}
+	var stopped []string
+	turtle := false
 	if mode == "pause" {
 		list, err := d.torrents("id", "hashString", "status")
 		if err != nil {
-			e.errText = err.Error()
+			fail(err)
 			return
 		}
-		var ids []string
 		for _, t := range list {
 			if t.Status == 4 || t.Status == 6 || t.Status == 3 || t.Status == 5 { // downloading, seeding, queued
-				ids = append(ids, t.Hash)
+				stopped = append(stopped, t.Hash)
 			}
 		}
-		if len(ids) > 0 {
-			if _, err := d.rpcCall("torrent-stop", map[string]any{"ids": ids}, login); err != nil {
-				e.errText = err.Error()
+		if len(stopped) > 0 {
+			if _, err := d.rpcCall("torrent-stop", map[string]any{"ids": stopped}, login); err != nil {
+				fail(err)
 				return
 			}
 		}
-		e.guardStopped = ids
-		e.event("guard", fmt.Sprintf("Jellyfin is playing %s: %d torrent(s) paused", playing, len(ids)))
 	} else {
 		out, err := d.rpcCall("session-get", map[string]any{"fields": []string{"alt-speed-enabled"}}, login)
 		if err != nil {
-			e.errText = err.Error()
+			fail(err)
 			return
 		}
 		if on, _ := out["alt-speed-enabled"].(bool); !on {
 			if _, err := d.rpcCall("session-set", map[string]any{"alt-speed-enabled": true}, login); err != nil {
-				e.errText = err.Error()
+				fail(err)
 				return
 			}
-			e.guardTurtle = true
+			turtle = true
 		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if mode == "pause" {
+		e.guardStopped = stopped
+		e.event("guard", fmt.Sprintf("Jellyfin is playing %s: %d torrent(s) paused", playing, len(stopped)))
+	} else {
+		e.guardTurtle = turtle
 		e.event("guard", "Jellyfin is playing "+playing+": slow speeds on")
 	}
 	e.guardOn = true
@@ -662,19 +676,32 @@ func (e *autoEngine) apply(d *daemon, mode, playing string) {
 func (e *autoEngine) release(d *daemon) {
 	login := transmissionLogin()
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.guardStopped) > 0 {
-		if _, err := d.rpcCall("torrent-start", map[string]any{"ids": e.guardStopped}, login); err != nil {
-			e.errText = err.Error()
-			return
-		}
-		e.event("guard", fmt.Sprintf("Playback stopped: %d torrent(s) resumed", len(e.guardStopped)))
+	stopped := append([]string(nil), e.guardStopped...)
+	turtle := e.guardTurtle
+	e.mu.Unlock()
+	fail := func(err error) {
+		e.mu.Lock()
+		e.errText = err.Error()
+		e.mu.Unlock()
 	}
-	if e.guardTurtle {
-		if _, err := d.rpcCall("session-set", map[string]any{"alt-speed-enabled": false}, login); err != nil {
-			e.errText = err.Error()
+	if len(stopped) > 0 {
+		if _, err := d.rpcCall("torrent-start", map[string]any{"ids": stopped}, login); err != nil {
+			fail(err)
 			return
 		}
+	}
+	if turtle {
+		if _, err := d.rpcCall("session-set", map[string]any{"alt-speed-enabled": false}, login); err != nil {
+			fail(err)
+			return
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(stopped) > 0 {
+		e.event("guard", fmt.Sprintf("Playback stopped: %d torrent(s) resumed", len(stopped)))
+	}
+	if turtle {
 		e.event("guard", "Playback stopped: normal speeds again")
 	}
 	e.guardOn, e.guardTurtle, e.guardStopped, e.playing, e.guardErrAt = false, false, nil, "", time.Time{}
@@ -822,6 +849,7 @@ func (e *autoEngine) setConfig(c AutoConfig, k autoKeys) error {
 		return err
 	}
 	e.cfg = c
+	dnsFilter.Store(c.DNSFilter)
 	changed := false
 	for _, kv := range []struct {
 		in  *string

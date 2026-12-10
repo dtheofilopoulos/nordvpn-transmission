@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.1
+- Talks to Transmission with one request per call instead of two, and reads large torrent lists as they arrive instead of holding them twice in memory
+- Writes to the NAS's disks far less often (status and history every 30 to 60 minutes, feed checks that add nothing at most hourly), so the disks can sleep
+- After an internet outage, reconnects within a minute
+- The 10-minute housekeeping reads the torrent list once instead of up to six times; waiting cross-seeds are checked by themselves, not with the whole list
+- A slow Transmission no longer holds up the settings page or the VPN loop
+- Large answers to the web UI and the settings window are compressed
+- Fixed: "Download finished" was announced again for every finished torrent after Transmission restarted
+
 ## 2.5.0
 - Check for leaks: looks at the address others see compared with your own, every connection Transmission has open, the kill switch and name lookups, and gives each a plain verdict
 - Reconnects during a NordVPN outage: when NordVPN's service can't be reached, the last server list it gave is used

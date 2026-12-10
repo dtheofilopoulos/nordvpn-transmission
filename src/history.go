@@ -90,9 +90,9 @@ func (h *history) record(s *Status, rx, tx int64) {
 		day.Drops++
 	}
 	h.secure, h.last = s.Secure, now
-	// Saved every 15 minutes (and when the helper stops), not every minute:
-	// the file is on the volume, and writing it keeps the disks awake.
-	if now.Sub(h.saved) > 15*time.Minute || now.Format("2006-01-02") != h.saved.Format("2006-01-02") {
+	// Saved hourly (and when the helper stops and at midnight), not every
+	// minute: the file is on the volume, and writing it keeps the disks awake.
+	if now.Sub(h.saved) > time.Hour || now.Format("2006-01-02") != h.saved.Format("2006-01-02") {
 		h.save()
 		h.saved = now
 	}

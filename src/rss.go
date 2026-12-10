@@ -64,6 +64,9 @@ type rssEngine struct {
 	seen   map[string]int64 // feed id + guid -> unix time first seen
 	loaded bool
 	kick   chan struct{}
+
+	seenSaved time.Time // when the seen list was last written
+	seenDirty bool      // new items seen since, waiting for the hourly save
 }
 
 var rss = &rssEngine{kick: make(chan struct{}, 1)}
@@ -100,6 +103,7 @@ func (e *rssEngine) saveFeeds() error {
 }
 
 func (e *rssEngine) saveSeen() {
+	e.seenSaved, e.seenDirty = time.Now(), false
 	// Keep 90 days, at most 20000 entries.
 	cut := time.Now().AddDate(0, 0, -90).Unix()
 	for k, t := range e.seen {
@@ -326,8 +330,9 @@ func (d *daemon) rpcInto(method string, args any, auth string, into any) error {
 		return errors.New("Transmission isn't running")
 	}
 	body, _ := json.Marshal(map[string]any{"method": method, "arguments": args})
-	c := &http.Client{Timeout: 30 * time.Second}
-	sid := ""
+	// Transmission's session id is kept between calls, so a call is one
+	// request instead of two (the first is otherwise always refused with 409).
+	sid := rpcSession.get(rpc)
 	for i := 0; i < 2; i++ {
 		req, _ := http.NewRequest("POST", rpc, bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -337,38 +342,101 @@ func (d *daemon) rpcInto(method string, args any, auth string, into any) error {
 		if sid != "" {
 			req.Header.Set("X-Transmission-Session-Id", sid)
 		}
-		resp, err := c.Do(req)
+		resp, err := rpcClient.Do(req)
 		if err != nil {
 			return err
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-		resp.Body.Close()
 		switch resp.StatusCode {
 		case 409:
 			sid = resp.Header.Get("X-Transmission-Session-Id")
+			rpcSession.set(rpc, sid)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
 			continue
 		case 401:
+			resp.Body.Close()
 			return errors.New("Transmission didn't accept the login saved on the NAS; enter it again (Settings → On the NAS → RSS feeds → Transmission login)")
 		case 200:
-			var out struct {
-				Result    string          `json:"result"`
-				Arguments json.RawMessage `json:"arguments"`
-			}
-			if err := json.Unmarshal(b, &out); err != nil {
-				return err
-			}
-			if out.Result != "success" {
-				return errors.New(out.Result)
-			}
-			if len(out.Arguments) == 0 || into == nil {
-				return nil
-			}
-			return json.Unmarshal(out.Arguments, into)
+			// Decoded as it arrives: a list of 10,000 torrents is never held
+			// twice in memory, and has no size limit to be cut at.
+			err := decodeRPC(resp.Body, into)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // so the connection is reused
+			resp.Body.Close()
+			return err
 		default:
+			resp.Body.Close()
 			return fmt.Errorf("Transmission reported an error (%d)", resp.StatusCode)
 		}
 	}
 	return errors.New("Transmission kept asking for a new session")
+}
+
+// rpcClient: one client, so connections to Transmission are reused.
+var rpcClient = &http.Client{Timeout: 60 * time.Second}
+
+type rpcSessionT struct {
+	sync.Mutex
+	url, id string
+}
+
+var rpcSession rpcSessionT
+
+func (s *rpcSessionT) get(url string) string {
+	s.Lock()
+	defer s.Unlock()
+	if s.url != url {
+		return ""
+	}
+	return s.id
+}
+
+func (s *rpcSessionT) set(url, id string) {
+	s.Lock()
+	s.url, s.id = url, id
+	s.Unlock()
+}
+
+// decodeRPC reads {"result": …, "arguments": {…}} in one pass, with the
+// arguments decoded straight into `into`.
+func decodeRPC(r io.Reader, into any) error {
+	dec := json.NewDecoder(r)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return errors.New("Transmission's answer couldn't be read")
+	}
+	result := ""
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case "result":
+			if err := dec.Decode(&result); err != nil {
+				return err
+			}
+		case "arguments":
+			if into == nil {
+				var skip json.RawMessage
+				if err := dec.Decode(&skip); err != nil {
+					return err
+				}
+			} else if err := dec.Decode(into); err != nil {
+				return err
+			}
+		default:
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return err
+			}
+		}
+	}
+	if result != "success" {
+		if result == "" {
+			result = "Transmission's answer couldn't be read"
+		}
+		return errors.New(result)
+	}
+	return nil
 }
 
 func (d *daemon) addTorrent(link, dir string) (string, error) {
@@ -392,6 +460,13 @@ func (d *daemon) addTorrent(link, dir string) (string, error) {
 // --- the loop ---------------------------------------------------------------
 
 func (e *rssEngine) check(d *daemon, force bool) {
+	defer func() {
+		e.mu.Lock()
+		if e.seenDirty && time.Since(e.seenSaved) >= time.Hour {
+			e.saveSeen()
+		}
+		e.mu.Unlock()
+	}()
 	e.mu.Lock()
 	e.load()
 	feeds := append([]Feed(nil), e.feeds...)
@@ -472,11 +547,16 @@ func (e *rssEngine) check(d *daemon, force bool) {
 			cfg, _ := loadConfig()
 			go logNotify(cfg, "download", "Added from "+f.Name, it.Title)
 		}
-		if changed || len(todo) > 0 {
-			e.mu.Lock()
+		// Something added: saved now. Only new items seen (most feeds, most
+		// checks): saved with the next hourly save, so a feed that changes
+		// all the time doesn't keep the disks awake.
+		e.mu.Lock()
+		if len(todo) > 0 || (changed && time.Since(e.seenSaved) >= time.Hour) {
 			e.saveSeen()
-			e.mu.Unlock()
+		} else if changed {
+			e.seenDirty = true
 		}
+		e.mu.Unlock()
 	}
 }
 

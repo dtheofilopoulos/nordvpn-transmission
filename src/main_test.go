@@ -164,25 +164,40 @@ func TestDoneWatch(t *testing.T) {
 		return []byte(fmt.Sprintf("d10:added-datei1e9:done-datei%de4:name%d:%s8:progressd6:blocks%d:%se5:ratioi0ee", done, len(name), name, len(blocks), blocks))
 	}
 	w := &doneWatch{}
-	os.WriteFile(filepath.Join(dir, "a.resume"), res("Ubuntu", "none", 0), 0644)
-	os.WriteFile(filepath.Join(dir, "b.resume"), res("Old one", "all", 5), 0644)
+	// Like Transmission: a new file, renamed into place.
+	write := func(p string, b []byte) {
+		_ = os.WriteFile(p+".tmp", b, 0644)
+		_ = os.Rename(p+".tmp", p)
+	}
+	write(filepath.Join(dir, "a.resume"), res("Ubuntu", "none", 0))
+	write(filepath.Join(dir, "b.resume"), res("Old one", "all", 5))
 	if got := w.scan(dir); len(got) != 0 {
 		t.Fatalf("first scan reported %v", got)
 	}
-	os.WriteFile(filepath.Join(dir, "a.resume"), res("Ubuntu", "all", 0), 0644)
+	write(filepath.Join(dir, "a.resume"), res("Ubuntu", "all", 0))
 	if got := w.scan(dir); len(got) != 1 || got[0] != "Ubuntu" {
 		t.Fatalf("finished download: %v", got)
 	}
 	if got := w.scan(dir); len(got) != 0 {
 		t.Fatalf("reported twice: %v", got)
 	}
-	os.WriteFile(filepath.Join(dir, "c.resume"), res("Quick one", "all", time.Now().Unix()), 0644)
+	write(filepath.Join(dir, "c.resume"), res("Quick one", "all", time.Now().Unix()))
 	if got := w.scan(dir); len(got) != 1 {
 		t.Fatalf("download that finished between scans: %v", got)
 	}
-	os.WriteFile(filepath.Join(dir, "d.resume"), res("Added complete", "all", 0), 0644)
+	write(filepath.Join(dir, "d.resume"), res("Added complete", "all", 0))
 	if got := w.scan(dir); len(got) != 0 {
 		t.Fatalf("a torrent added already complete counted as finished: %v", got)
+	}
+	// Nothing new in the folder: the files aren't looked at again.
+	if got := w.scan(dir); len(got) != 0 {
+		t.Fatalf("unchanged folder: %v", got)
+	}
+	// Transmission restarted: the same files, found again, are not news.
+	w2 := &doneWatch{}
+	w2.scan(dir)
+	if got := w2.scan(dir); len(got) != 0 {
+		t.Fatalf("after a restart: %v", got)
 	}
 }
 

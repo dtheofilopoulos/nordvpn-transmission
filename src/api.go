@@ -11,6 +11,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -577,8 +578,36 @@ func portOf(a net.Addr) string {
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	b, _ := json.Marshal(v)
+	writeMaybeGzip(w, code, append(b, '\n'))
+}
+
+// gzipOK: set by the routes when the browser accepts gzip.
+type gzipOK interface{ acceptsGzip() bool }
+
+type gzWriter struct {
+	http.ResponseWriter
+	gz bool
+}
+
+func (g gzWriter) acceptsGzip() bool { return g.gz }
+
+// writeMaybeGzip compresses a large answer for a browser that takes it
+// (logs, usage, lists: a fifth of the size over QuickConnect).
+func writeMaybeGzip(w http.ResponseWriter, code int, b []byte) {
+	if g, ok := w.(gzipOK); ok && g.acceptsGzip() && len(b) > 1400 {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		_, _ = zw.Write(b)
+		_ = zw.Close()
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		w.WriteHeader(code)
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(b)
 }
 
 func (d *daemon) routes() http.Handler {
@@ -946,7 +975,7 @@ func (d *daemon) routes() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		_, _ = w.Write(panelHTML)
+		writeMaybeGzip(w, 200, panelHTML)
 	}
 	// login asks the browser for Transmission's login, then goes back to the
 	// page; the browser then sends it with every request to this port.
@@ -970,7 +999,9 @@ func (d *daemon) routes() http.Handler {
 	}
 	mux.HandleFunc("/icon.png", icon)
 	mux.HandleFunc("/vpn/icon.png", icon)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(gzWriter{w, strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")}, r)
+	})
 }
 
 // sameSite reports whether a request comes from a page of this NAS (or from

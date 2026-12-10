@@ -378,8 +378,17 @@ var restoredNotify = logNotify
 func (d *daemon) watchWebUI() {
 	time.Sleep(45 * time.Second)
 	for {
+		// The Transmission the VPN loop already found (it looks every few
+		// seconds); a scan of its own only when that one isn't known yet.
+		d.mu.Lock()
+		known := d.tr
+		d.mu.Unlock()
 		if cfg, err := loadConfig(); err == nil {
-			if t, err := findTransmission(cfg); err == nil && t != nil {
+			t := known
+			if t == nil {
+				t, _ = findTransmission(cfg)
+			}
+			if t != nil {
 				dirs := webDirsFound(t)
 				if moved := webui.archiveStray(dirs); len(moved) > 0 {
 					d.afterArchive(cfg, t, moved)

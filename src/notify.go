@@ -194,6 +194,12 @@ type doneWatch struct {
 	mtime map[string]time.Time // resume file -> when it last changed (unchanged files aren't read again)
 	ready bool
 	since time.Time
+	// The folder's own time changes whenever Transmission writes a resume
+	// file (it writes a new one and renames it): while it stays the same
+	// there is nothing to look at, so thousands of files aren't stat'ed
+	// every 30 seconds. A full look still happens every 5 minutes.
+	dirTime  time.Time
+	fullScan time.Time
 }
 
 // scan looks at Transmission's resume files and returns the names of
@@ -206,12 +212,24 @@ func (w *doneWatch) scan(dir string) []string {
 	if w.known == nil {
 		w.known, w.mtime, w.since = map[string]bool{}, map[string]time.Time{}, time.Now()
 	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return nil // gone for now (Transmission restarting): nothing is forgotten
+	}
+	if w.ready && fi.ModTime().Equal(w.dirTime) && time.Since(w.fullScan) < 5*time.Minute {
+		return nil
+	}
+	w.dirTime = fi.ModTime()
+	w.fullScan = time.Now()
 	files, _ := filepath.Glob(filepath.Join(dir, "*.resume"))
 	var done []string
 	present := map[string]bool{}
-	for _, f := range files {
+	for _, path := range files {
+		// Known by file name only: the path runs through /proc/<pid>/root,
+		// which changes whenever Transmission restarts.
+		f := filepath.Base(path)
 		present[f] = true
-		fi, err := os.Stat(f)
+		fi, err := os.Stat(path)
 		if err != nil || fi.Size() > 64<<20 {
 			continue
 		}
@@ -219,7 +237,7 @@ func (w *doneWatch) scan(dir string) []string {
 			continue // unchanged since the last look
 		}
 		w.mtime[f] = fi.ModTime()
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}

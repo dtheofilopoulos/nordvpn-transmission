@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -41,12 +42,21 @@ var nordDNS = []string{"103.86.96.100", "103.86.99.100"}
 var adguardDNS = []string{"94.140.14.14", "94.140.15.15"}
 
 // dnsTarget: where Transmission's user's lookups go.
+// dnsFilter: the automation settings' DNS choice, readable by the VPN loop
+// without waiting for the automation engine.
+var dnsFilter atomic.Value
+
+func init() { dnsFilter.Store("") }
+
+var dnsLoaded atomic.Bool
+
 func dnsTarget() string {
-	auto.mu.Lock()
-	auto.load()
-	f := auto.cfg.DNSFilter
-	auto.mu.Unlock()
-	if f == "adguard" {
+	if !dnsLoaded.Swap(true) {
+		auto.mu.Lock()
+		auto.load()
+		auto.mu.Unlock()
+	}
+	if f, _ := dnsFilter.Load().(string); f == "adguard" {
 		return adguardDNS[0]
 	}
 	return nordDNS[0]

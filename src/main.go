@@ -176,10 +176,10 @@ var lastStatus struct {
 }
 
 // heartbeat is how often the status files are rewritten when nothing in them
-// changed; readers use it to tell whether the helper is still running. Ten
-// minutes lets the NAS's disks sleep (they stay awake while files on the
+// changed; readers use it to tell whether the helper is still running. Half
+// an hour lets the NAS's disks sleep (they stay awake while files on the
 // volume keep being written).
-const heartbeat = 10 * time.Minute
+const heartbeat = 30 * time.Minute
 
 // writeStatus saves the status when something changed, and once per
 // heartbeat otherwise.
@@ -417,16 +417,32 @@ type Server struct {
 	ping     time.Duration // measured response time, 0 if not measured
 }
 
-func countryID(code string) (int, error) {
-	var list []struct {
+// countryIDs: NordVPN's country list (large), kept for a day rather than
+// downloaded at every connection.
+var countryIDs struct {
+	sync.Mutex
+	list []struct {
 		ID   int    `json:"id"`
 		Code string `json:"code"`
 		Name string `json:"name"`
 	}
-	if err := apiGet("/servers/countries", "", &list); err != nil {
-		return 0, err
+	at time.Time
+}
+
+func countryID(code string) (int, error) {
+	countryIDs.Lock()
+	defer countryIDs.Unlock()
+	if countryIDs.list == nil || time.Since(countryIDs.at) > 24*time.Hour {
+		var list = countryIDs.list[:0:0]
+		if err := apiGet("/servers/countries", "", &list); err != nil {
+			if countryIDs.list == nil {
+				return 0, err
+			}
+		} else {
+			countryIDs.list, countryIDs.at = list, time.Now()
+		}
 	}
-	for _, c := range list {
+	for _, c := range countryIDs.list {
 		if strings.EqualFold(c.Code, code) || strings.EqualFold(c.Name, code) {
 			return c.ID, nil
 		}
@@ -1041,13 +1057,37 @@ func findTransmission(cfg Config) (*Transmission, error) {
 }
 
 // rpcPort is Transmission's web interface port, from its settings.
+// rpcPort: Transmission's RPC port, read from its settings only when that
+// file has changed (this is asked several times every few seconds).
 func (t *Transmission) rpcPort() string {
-	if st, err := readSettings(t.Settings); err == nil {
-		if p := str(st.m["rpc-port"]); p != "" {
+	key := ""
+	if fi, err := os.Stat(t.Settings); err == nil {
+		key = fmt.Sprintf("%s|%d|%d", t.Settings, fi.Size(), fi.ModTime().UnixNano())
+		portCache.Lock()
+		if portCache.key == key {
+			p := portCache.port
+			portCache.Unlock()
 			return p
 		}
+		portCache.Unlock()
 	}
-	return "9091"
+	p := "9091"
+	if st, err := readSettings(t.Settings); err == nil {
+		if v := str(st.m["rpc-port"]); v != "" {
+			p = v
+		}
+	}
+	if key != "" {
+		portCache.Lock()
+		portCache.key, portCache.port = key, p
+		portCache.Unlock()
+	}
+	return p
+}
+
+var portCache struct {
+	sync.Mutex
+	key, port string
 }
 
 func dockerBin() string { return which("docker") }
@@ -1669,7 +1709,9 @@ func (d *daemon) step() {
 			d.lastTry = time.Time{}
 		}
 	}
-	if stale && time.Since(d.lastTry) > backoff(d.failStreak) {
+	// Reconnecting is retried at least every minute: after a WAN outage
+	// Transmission is back online within a minute of the line.
+	if stale && time.Since(d.lastTry) > min(backoff(d.failStreak), time.Minute) {
 		d.lastTry = time.Now()
 		if d.tun.server != nil {
 			if d.tun.bad == nil {
@@ -1867,6 +1909,12 @@ func (d *daemon) saveCounters() {
 			auto.saveUsage()
 		}
 		auto.mu.Unlock()
+	}
+	if rss.mu.TryLock() {
+		if rss.seenDirty {
+			rss.saveSeen()
+		}
+		rss.mu.Unlock()
 	}
 }
 

@@ -241,15 +241,35 @@ func (d *daemon) restoreBackup(dir, name string) ([]string, error) {
 	return restored, nil
 }
 
+// lastBackup: the newest automatic backup's time, for the folder it's in.
+// Only the automation round uses it.
+var lastBackup struct {
+	dir string
+	at  time.Time
+}
+
 func (e *autoEngine) backupRound(d *daemon, cfg AutoConfig) {
 	if cfg.BackupDir == "" || cfg.BackupDays <= 0 {
 		return
 	}
-	list := listBackups(cfg.BackupDir)
-	if len(list) > 0 && time.Since(list[0].At) < time.Duration(cfg.BackupDays)*24*time.Hour {
+	// When the newest backup was made is remembered, so the backup folder
+	// (on the volume) is read once, not every 10 minutes.
+	every := time.Duration(cfg.BackupDays) * 24 * time.Hour
+	if lastBackup.dir != cfg.BackupDir {
+		lastBackup.dir, lastBackup.at = cfg.BackupDir, time.Time{}
+		if list := listBackups(cfg.BackupDir); len(list) > 0 {
+			lastBackup.at = list[0].At
+		}
+	}
+	if !lastBackup.at.IsZero() && time.Since(lastBackup.at) < every {
 		return
 	}
 	b, err := d.makeBackup(cfg.BackupDir, cfg.BackupSecrets)
+	if err == nil {
+		lastBackup.at = time.Now()
+	} else {
+		lastBackup.at = time.Now().Add(-every + time.Hour) // a failed one is tried again in an hour
+	}
 	e.mu.Lock()
 	if err != nil {
 		e.event("error", "backup: "+err.Error())

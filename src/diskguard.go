@@ -1,6 +1,15 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
+
+// dlDir: Transmission's download folder, as last asked (automation round only).
+var dlDir struct {
+	dir string
+	at  time.Time
+}
 
 // The low-disk guard: when the download folder's volume runs low, downloads
 // are paused (seeding goes on) before the volume fills up and DSM, Jellyfin
@@ -19,11 +28,16 @@ func diskResumeAt(minGB int) int64 {
 }
 
 func (d *daemon) freeSpace() (int64, error) {
-	sess, err := d.rpcCall("session-get", map[string]any{"fields": []string{"download-dir"}}, transmissionLogin())
-	if err != nil {
-		return 0, err
+	// The download folder is asked for every 10 minutes, not every minute.
+	if dlDir.dir == "" || time.Since(dlDir.at) > 10*time.Minute {
+		sess, err := d.rpcCall("session-get", map[string]any{"fields": []string{"download-dir"}}, transmissionLogin())
+		if err != nil {
+			return 0, err
+		}
+		dlDir.dir, _ = sess["download-dir"].(string)
+		dlDir.at = time.Now()
 	}
-	dir, _ := sess["download-dir"].(string)
+	dir := dlDir.dir
 	out, err := d.rpcCall("free-space", map[string]any{"path": dir}, transmissionLogin())
 	if err != nil {
 		return 0, err

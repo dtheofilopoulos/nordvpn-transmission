@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -61,6 +62,18 @@ type trFull struct {
 	Trackers       []trTracker `json:"trackerStats"`
 	TorrentFile    string      `json:"torrentFile"`
 	MagnetLink     string      `json:"magnetLink"`
+}
+
+// torrentsFullIDs: the same, for torrents given by info hash.
+func (d *daemon) torrentsFullIDs(hashes []string, fields ...string) ([]trFull, error) {
+	if len(hashes) == 0 {
+		return nil, nil
+	}
+	var out struct {
+		Torrents []trFull `json:"torrents"`
+	}
+	err := d.rpcInto("torrent-get", map[string]any{"fields": fields, "ids": hashes}, transmissionLogin(), &out)
+	return out.Torrents, err
 }
 
 func (d *daemon) torrentsFull(ids []int, fields ...string) ([]trFull, error) {
@@ -131,8 +144,8 @@ func deadReason(t trFull) string {
 // deadRound removes dead torrents (or, with preview, lists them). A torrent
 // whose files another torrent also uses (cross-seeding) never takes its
 // files with it.
-func (e *autoEngine) deadRound(d *daemon, deleteData, preview bool) ([]map[string]any, error) {
-	list, err := d.torrentsFull(nil, "id", "hashString", "name", "downloadDir", "error", "errorString", "trackerStats", "status")
+func (e *autoEngine) deadRound(d *daemon, deleteData, preview bool, lists ...*roundList) ([]map[string]any, error) {
+	list, err := listOr(d, lists, "id", "hashString", "name", "downloadDir", "error", "errorString", "trackerStats", "status")
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +221,9 @@ func (e *autoEngine) deadRound(d *daemon, deleteData, preview bool) ([]map[strin
 		} else {
 			removed++
 			delete(e.deadSince, t.Hash)
+			if len(lists) > 0 && lists[0] != nil { // the round's other jobs no longer see it
+				lists[0].list = slices.DeleteFunc(lists[0].list, func(x trFull) bool { return x.Hash == t.Hash })
+			}
 			e.event("dead", fmt.Sprintf("%s removed: the tracker no longer has it (%s)", t.Name, why))
 		}
 		e.mu.Unlock()
@@ -230,8 +246,8 @@ type stallMark struct {
 	Done  bool // already dealt with
 }
 
-func (e *autoEngine) stallRound(d *daemon, hours int) {
-	list, err := d.torrentsFull(nil, "id", "hashString", "name", "status", "percentDone", "downloadedEver", "labels")
+func (e *autoEngine) stallRound(d *daemon, hours int, lists ...*roundList) {
+	list, err := listOr(d, lists, "id", "hashString", "name", "status", "percentDone", "downloadedEver", "labels")
 	if err != nil {
 		return
 	}
@@ -327,8 +343,8 @@ func trackerHosts(t trFull) []string {
 	return out
 }
 
-func (e *autoEngine) trackerRound(d *daemon, rules []TrackerRule) {
-	list, err := d.torrentsFull(nil, "id", "hashString", "name", "labels", "trackerStats")
+func (e *autoEngine) trackerRound(d *daemon, rules []TrackerRule, lists ...*roundList) {
+	list, err := listOr(d, lists, "id", "hashString", "name", "labels", "trackerStats")
 	if err != nil {
 		return
 	}
@@ -383,8 +399,8 @@ func (e *autoEngine) trackerRound(d *daemon, rules []TrackerRule) {
 // --- cross-seed ------------------------------------------------------------------
 
 // crossRound checks a few finished torrents not checked before.
-func (e *autoEngine) crossRound(d *daemon) {
-	list, err := d.torrentsFull(nil, "id", "hashString", "name", "percentDone", "leftUntilDone", "status", "doneDate")
+func (e *autoEngine) crossRound(d *daemon, lists ...*roundList) {
+	list, err := listOr(d, lists, "id", "hashString", "name", "percentDone", "leftUntilDone", "status", "doneDate")
 	if err != nil {
 		return
 	}
@@ -424,7 +440,14 @@ func (e *autoEngine) crossStart(d *daemon) {
 	if n == 0 {
 		return
 	}
-	list, err := d.torrentsFull(nil, "id", "hashString", "name", "status", "leftUntilDone")
+	e.mu.Lock()
+	waiting := make([]string, 0, len(e.crossWait))
+	for h := range e.crossWait {
+		waiting = append(waiting, h)
+	}
+	e.mu.Unlock()
+	// Only the ones waiting, every 20 seconds, not the whole list.
+	list, err := d.torrentsFullIDs(waiting, "id", "hashString", "name", "status", "leftUntilDone")
 	if err != nil {
 		return
 	}
@@ -599,9 +622,54 @@ func fetchTorrentFile(link string) ([]byte, error) {
 
 // --- the extra round -----------------------------------------------------------------
 
+// roundList: the torrent list for one 10-minute round, fetched once with
+// every field the round's jobs need (instead of once per job).
+type roundList struct {
+	fields []string
+	list   []trFull
+	err    error
+	done   bool
+}
+
+func (r *roundList) want(fields ...string) {
+	for _, f := range fields {
+		if !slices.Contains(r.fields, f) {
+			r.fields = append(r.fields, f)
+		}
+	}
+}
+
+// listOr: the round's shared list when there is one, else a fresh fetch.
+func listOr(d *daemon, lists []*roundList, fields ...string) ([]trFull, error) {
+	if len(lists) == 0 || lists[0] == nil {
+		return d.torrentsFull(nil, fields...)
+	}
+	r := lists[0]
+	if !r.done {
+		r.want(fields...)
+		r.list, r.err = d.torrentsFull(nil, r.fields...)
+		r.done = true
+	}
+	return r.list, r.err
+}
+
 func (e *autoEngine) extraRound(d *daemon, cfg AutoConfig) {
+	shared := &roundList{}
+	shared.want("id", "hashString", "name", "status", "labels")
 	if cfg.DeadOn {
-		_, _ = e.deadRound(d, cfg.DeadData, false)
+		shared.want("downloadDir", "error", "errorString", "trackerStats")
+	}
+	if cfg.StallOn {
+		shared.want("percentDone", "downloadedEver")
+	}
+	if len(cfg.TrackerRules) > 0 {
+		shared.want("trackerStats")
+	}
+	if cfg.CrossSeed && cfg.SearchKind != "" {
+		shared.want("percentDone", "leftUntilDone", "doneDate")
+	}
+	if cfg.DeadOn {
+		_, _ = e.deadRound(d, cfg.DeadData, false, shared)
 	} else {
 		// Switched off: the day of waiting starts afresh when it is switched on.
 		e.mu.Lock()
@@ -616,13 +684,13 @@ func (e *autoEngine) extraRound(d *daemon, cfg AutoConfig) {
 		if h <= 0 {
 			h = 6
 		}
-		e.stallRound(d, h)
+		e.stallRound(d, h, shared)
 	}
 	if len(cfg.TrackerRules) > 0 {
-		e.trackerRound(d, cfg.TrackerRules)
+		e.trackerRound(d, cfg.TrackerRules, shared)
 	}
 	if cfg.CrossSeed && cfg.SearchKind != "" {
-		e.crossRound(d)
+		e.crossRound(d, shared)
 	}
 	e.backupRound(d, cfg)
 }
