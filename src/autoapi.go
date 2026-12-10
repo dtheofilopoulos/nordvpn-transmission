@@ -35,6 +35,8 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 			Config    AutoConfig `json:"config"`
 			JellyKey  *string    `json:"jellyfin_key"`
 			SearchKey *string    `json:"search_key"`
+			RadarrKey *string    `json:"radarr_key"`
+			SonarrKey *string    `json:"sonarr_key"`
 		}
 		if err := readJSON(r, &in, 64<<10); err != nil {
 			reply(w, 400, map[string]string{"error": "bad request"})
@@ -44,7 +46,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 			reply(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if err := auto.setConfig(in.Config, in.JellyKey, in.SearchKey); err != nil {
+		if err := auto.setConfig(in.Config, autoKeys{in.JellyKey, in.SearchKey, in.RadarrKey, in.SonarrKey}); err != nil {
 			reply(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
@@ -132,6 +134,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 		}
 		reply(w, 200, map[string]string{"name": name})
 	}))
+	d.arrRoutes(mux, guard)
 	mux.HandleFunc("/vpn/shortcut-key", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"key": auto.shortcutKey(false)})
 	}))

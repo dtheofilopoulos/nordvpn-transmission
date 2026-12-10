@@ -53,11 +53,22 @@ type AutoConfig struct {
 	Cleanup    []CleanRule `json:"cleanup"`
 	SearchKind string      `json:"search_kind,omitempty"` // "prowlarr" or "jackett"
 	SearchURL  string      `json:"search_url,omitempty"`
+	// Radarr (movies) and Sonarr (TV): searched from the web UI; what's
+	// picked is added with this quality profile and root folder (0 / "" =
+	// the first one Radarr or Sonarr lists), and searched for right away.
+	RadarrURL     string `json:"radarr_url,omitempty"`
+	RadarrProfile int    `json:"radarr_profile,omitempty"`
+	RadarrRoot    string `json:"radarr_root,omitempty"`
+	SonarrURL     string `json:"sonarr_url,omitempty"`
+	SonarrProfile int    `json:"sonarr_profile,omitempty"`
+	SonarrRoot    string `json:"sonarr_root,omitempty"`
 }
 
 type autoSecrets struct {
 	JellyKey    string `json:"jellyfin_key,omitempty"`
 	SearchKey   string `json:"search_key,omitempty"`
+	RadarrKey   string `json:"radarr_key,omitempty"`
+	SonarrKey   string `json:"sonarr_key,omitempty"`
 	ShortcutKey string `json:"shortcut_key,omitempty"`
 }
 
@@ -634,7 +645,7 @@ func validAuto(c *AutoConfig) error {
 			return errors.New("a cleanup rule's ratio or days is out of range")
 		}
 	}
-	for _, u := range []*string{&c.JellyURL, &c.SearchURL} {
+	for _, u := range []*string{&c.JellyURL, &c.SearchURL, &c.RadarrURL, &c.SonarrURL} {
 		*u = strings.TrimRight(strings.TrimSpace(*u), "/")
 		if *u == "" {
 			continue
@@ -647,13 +658,22 @@ func validAuto(c *AutoConfig) error {
 	if c.Guard != "" && c.Guard != "slow" && c.Guard != "pause" {
 		return errors.New("stream guard must be slow or pause")
 	}
+	c.RadarrRoot, c.SonarrRoot = strings.TrimSpace(c.RadarrRoot), strings.TrimSpace(c.SonarrRoot)
+	if c.RadarrProfile < 0 || c.SonarrProfile < 0 {
+		return errors.New("bad quality profile")
+	}
 	if c.SearchKind != "" && c.SearchKind != "prowlarr" && c.SearchKind != "jackett" {
 		return errors.New("search must be Prowlarr or Jackett")
 	}
 	return nil
 }
 
-func (e *autoEngine) setConfig(c AutoConfig, jellyKey, searchKey *string) error {
+// autoKeys: API keys sent with a save; nil = keep the saved one.
+type autoKeys struct {
+	Jelly, Search, Radarr, Sonarr *string
+}
+
+func (e *autoEngine) setConfig(c AutoConfig, k autoKeys) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.load()
@@ -663,13 +683,16 @@ func (e *autoEngine) setConfig(c AutoConfig, jellyKey, searchKey *string) error 
 		return err
 	}
 	e.cfg = c
-	if jellyKey != nil || searchKey != nil {
-		if jellyKey != nil {
-			e.sec.JellyKey = strings.TrimSpace(*jellyKey)
+	changed := false
+	for _, kv := range []struct {
+		in  *string
+		dst *string
+	}{{k.Jelly, &e.sec.JellyKey}, {k.Search, &e.sec.SearchKey}, {k.Radarr, &e.sec.RadarrKey}, {k.Sonarr, &e.sec.SonarrKey}} {
+		if kv.in != nil {
+			*kv.dst, changed = strings.TrimSpace(*kv.in), true
 		}
-		if searchKey != nil {
-			e.sec.SearchKey = strings.TrimSpace(*searchKey)
-		}
+	}
+	if changed {
 		if err := e.saveSecrets(); err != nil {
 			return err
 		}
@@ -687,6 +710,8 @@ type autoView struct {
 	Config      AutoConfig  `json:"config"`
 	JellyKey    bool        `json:"jellyfin_key"`
 	SearchKey   bool        `json:"search_key"`
+	RadarrKey   bool        `json:"radarr_key"`
+	SonarrKey   bool        `json:"sonarr_key"`
 	Login       bool        `json:"login"`
 	Events      []AutoEvent `json:"events"`
 	Error       string      `json:"error,omitempty"`
@@ -706,7 +731,8 @@ func (e *autoEngine) view() autoView {
 	for i, j := 0, len(ev)-1; i < j; i, j = i+1, j-1 {
 		ev[i], ev[j] = ev[j], ev[i]
 	}
-	return autoView{Config: e.cfg, JellyKey: e.sec.JellyKey != "", SearchKey: e.sec.SearchKey != "", Login: transmissionLogin() != "",
+	return autoView{Config: e.cfg, JellyKey: e.sec.JellyKey != "", SearchKey: e.sec.SearchKey != "",
+		RadarrKey: e.sec.RadarrKey != "", SonarrKey: e.sec.SonarrKey != "", Login: transmissionLogin() != "",
 		Events: ev, Error: e.errText, Playing: e.playing, GuardActive: e.guardOn}
 }
 

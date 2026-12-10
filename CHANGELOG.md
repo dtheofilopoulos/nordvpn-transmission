@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0
+- Radarr and Sonarr: search movies and TV shows from Transmissionic's Search page. Tap one to add it to Radarr or Sonarr with your chosen quality profile and root folder; it searches right away and sends the download to Transmission. Something already in your library is searched for again instead of being added twice
+- Set up under Sorting & cleanup → Radarr & Sonarr (address, API key, Test, then quality profile and root folder). The API keys are kept where only root can read them
+
 ## 2.2.4
 - Updating from Package Center works again: 2.2.2 and 2.2.3 asked DSM for its notification-string resource, which DSM keeps for Synology's own packages, and Package Center refused the update
 - DSM desktop notifications use the package's own translated sentences (one per kind of event: VPN lost or back, download finished, added from RSS, moved, cleanup, web UI restored). Email and device notifications still carry the details, such as the torrent's name
