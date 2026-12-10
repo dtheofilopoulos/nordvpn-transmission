@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -283,4 +284,23 @@ func (e *autoEngine) applyDetected(found []Detected) error {
 		return err
 	}
 	return e.setConfig(c, k)
+}
+
+var (
+	detectMu   sync.Mutex
+	detectList []Detected
+	detectAt   time.Time
+)
+
+// detectCached: what runs on the NAS, looked up at most once a minute.
+func detectCached() []Detected {
+	detectMu.Lock()
+	defer detectMu.Unlock()
+	if detectAt.IsZero() || time.Since(detectAt) > time.Minute {
+		detectList, detectAt = detectServices(), time.Now()
+	}
+	if detectList == nil {
+		return []Detected{}
+	}
+	return detectList
 }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.1
+- The web UI can ask which services run on the NAS without setting them up, so it only shows Jellyfin, Prowlarr, Jackett, Radarr or Sonarr when they are there or set up
+- Messages point to Settings → Sorting & cleanup, where those settings now are in Transmissionic
+
 ## 2.4.0
 - Find automatically: Prowlarr, Jackett, Radarr, Sonarr and Jellyfin running on the NAS (as packages, in Docker or as plain programs) are found, with their address and, for all but Jellyfin, their API key read from their own settings, and checked
 - Leftover files: what sits in Transmission's download folders without belonging to any torrent, with sizes; deleted items go to the shared folder's Recycle Bin when it has one

@@ -79,7 +79,7 @@ docker run -d --name nordvpn-transmission --restart unless-stopped \
 
 ## RSS
 
-In Transmissionic: **side menu → Automation → RSS feeds** (or the command bar). Add a feed's address, words the title must contain (all of them) and words it must not contain (any of them), or a regular expression between slashes such as `/S\d+E\d+/`. The preview shows what would be downloaded. If Transmission asks for a username and password, enter them once in the same screen; they're checked with Transmission and kept on the NAS, readable by root only.
+In Transmissionic: **Settings → On the NAS → RSS feeds** (or the command bar). Add a feed's address, words the title must contain (all of them) and words it must not contain (any of them), or a regular expression between slashes such as `/S\d+E\d+/`. The preview shows what would be downloaded. If Transmission asks for a username and password, enter them once in the same screen; they're checked with Transmission and kept on the NAS, readable by root only.
 
 # How it works
 

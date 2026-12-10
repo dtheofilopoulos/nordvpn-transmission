@@ -41,7 +41,7 @@ func (e *autoEngine) arrConn(app string) (arrConn, error) {
 		return c, errors.New("unknown app")
 	}
 	if c.base == "" || c.key == "" {
-		return c, fmt.Errorf("set up %s first (side menu → Sorting & cleanup)", arrName[app])
+		return c, fmt.Errorf("set up %s first (Settings → Sorting & cleanup)", arrName[app])
 	}
 	return c, nil
 }

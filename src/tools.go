@@ -624,8 +624,14 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 		}
 		reply(w, 200, map[string]any{"torrents": list})
 	}))
+	mux.HandleFunc("/vpn/auto/found", guard("GET", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, map[string]any{"found": detectCached()})
+	}))
 	mux.HandleFunc("/vpn/auto/detect", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		found := detectServices()
+		detectMu.Lock()
+		detectList, detectAt = found, time.Now()
+		detectMu.Unlock()
 		if err := auto.applyDetected(found); err != nil {
 			reply(w, 502, map[string]string{"error": err.Error()})
 			return
