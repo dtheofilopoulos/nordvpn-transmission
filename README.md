@@ -12,13 +12,13 @@
 * **NordLynx (WireGuard)** with your NordVPN access token. No NordVPN app, and your password is never stored.
 * **P2P servers only**, in the country you choose or the fastest near you. A server that stops answering is noticed within a minute and replaced.
 * **Kill switch, two layers deep.** Whenever the VPN is down, through reboots, upgrades and a stopped helper, Transmission's traffic is blocked instead of leaking out of your normal connection.
-* **DNS too.** Everything Transmission's user sends goes through the VPN, name lookups included, while your home network stays reachable.
+* **DNS too, where the NAS allows it.** Everything Transmission's user sends goes through the VPN, name lookups included, while your home network stays reachable. Some DSM kernels (the DS720+ on DSM 7.2, for one) can't route by user; there Transmission's own connections still use the VPN, and name lookups use the NAS's DNS.
 * **See what it's doing:** the server and its flag, how long you've been connected, how much has gone through the VPN, and the last 7 days at a glance.
-* **Notifications** when the VPN drops or comes back, when a download finishes and when RSS adds something: on the DSM desktop and by email, which can go to your phone through Pushover.
+* **Notifications** when the VPN drops or comes back, when a download finishes and when RSS adds something: on your phone or computer straight from the NAS (turned on in Transmissionic, Settings → This device), by email (which can go to your phone through Pushover), and on the DSM desktop in short fixed sentences.
 * **RSS automation.** Feeds are checked on the NAS and matching new items are added to Transmission, set up from Transmissionic with a live preview.
-* **One-click web UI updates.** Transmissionic's Update now installs a new version on the NAS for you.
+* **One-click web UI updates.** Transmissionic's Update now installs a new version on the NAS for you, and when a Transmission update brings back its default web UI, Transmissionic is put back within a minute.
 * **Made for Jellyfin.** Finished downloads move to a folder by label and Jellyfin rescans; while it plays something, Transmission slows down or pauses.
-* **Cleanup rules, search, usage.** Remove torrents after a ratio or days seeding; search Prowlarr or Jackett; see daily and monthly totals.
+* **Cleanup rules, search, usage.** Remove torrents after a ratio or days seeding; search Prowlarr or Jackett for torrents, or Radarr and Sonarr for movies and shows (added and searched for with a tap); see daily and monthly totals.
 * **Siri and widgets.** Ask Siri for the status, pause or resume everything, flip the VPN; a widget page shows speeds and downloads.
 * **Protected means protected.** The status only says so when Transmission's own sockets are on the VPN, checked socket by socket, not just when the tunnel is up.
 * **Settings panel** in the DSM main menu, and status and controls in [Transmissionic](https://github.com/dtheofilopoulos/Transmissionic).
@@ -34,7 +34,7 @@ Made for the DS720+ and other Intel/AMD (x86_64) models on DSM 7.
 2. Open **Community**, select **NordVPN Transmission** and install it. DSM warns that it isn't from Synology; that's expected for every third-party package.
 3. In the wizard, paste a NordVPN **access token** (my.nordaccount.com → NordVPN → Manual setup → Access token), and optionally a country such as `GR` or `NL`.
 
-That's all if you use the [Transmissionic updater](https://github.com/dtheofilopoulos/Transmissionic#install-on-synology) task: within the hour it starts the VPN helper, and from then on the helper starts at every boot. To start it right away, select the updater task in Task Scheduler and click **Run**.
+That's all if you use the [Transmissionic updater](https://github.com/dtheofilopoulos/Transmissionic#install-on-synology) task: within the hour it starts the VPN helper and installs it as a boot service, so from then on it starts at every boot by itself. The hourly task also puts the service back if a DSM update removes it. To start it right away, select the updater task in Task Scheduler and click **Run**.
 
 Settings and status: **Main menu → NordVPN Transmission** opens in a DSM window; DSM administrators only.
 
@@ -48,7 +48,7 @@ Without the Transmissionic updater, add one Task Scheduler task yourself: **Cont
 sh /var/packages/NordVPNTransmission/target/bin/root-helper.sh
 ```
 
-Then select it and click **Run** once.
+Then select it and click **Run** once. With the Transmissionic updater task in place, this task isn't needed.
 
 ## Docker
 
@@ -86,8 +86,9 @@ In Transmissionic: **side menu → Automation → RSS feeds** (or the command ba
 * The DSM settings window is served by DSM; its `index.cgi` checks your DSM sign-in and passes requests to the helper on `127.0.0.1`, which lets DSM administrators in.
 * Transmissionic's controls talk to the helper on the control port (9095 by default, chosen at install), or through a login proxy that forwards `/vpn/`. A request is accepted with Transmission's own login (and its address whitelist), or with a control key that the helper puts in `vpn.json`, a file Transmission only serves to someone signed in to it. Requests from other websites are refused.
 * Status for the web interface is also written to `vpn.json` in Transmission's web folder.
-* Traffic from Transmission's user that isn't bound to `10.5.0.2` (DNS lookups, tracker names, a .torrent download) is marked by owner and routed into the tunnel too; DNS goes to NordVPN's resolver, and private addresses stay on your network. If Transmission runs as root this is skipped, and the panel says why.
+* Traffic from Transmission's user that isn't bound to `10.5.0.2` (DNS lookups, tracker names, a .torrent download) is marked by owner and routed into the tunnel too; DNS goes to NordVPN's resolver, and private addresses stay on your network. This needs the kernel's owner match; where DSM has none, or Transmission runs as root, it's skipped and the panel says why.
 * RSS feeds, the seen list and Transmission's login for RSS are kept under the helper's root-only folder; feeds are checked by the helper itself.
+* Transmission serves the first web folder it finds (its home folder's `~/.local/share/transmission/public_html` before the package's own). Once Transmissionic is in use, a default web UI that comes back in front of it, after a Transmission update for example, is archived as `public_html.stock-<date>` (or Transmissionic reinstalled) and Transmission restarted; a `.keep-original` next to that folder stops this.
 * **Update now** in Transmissionic asks the helper to download the latest release from GitHub, unpack it next to Transmission's web folder and swap the folders, keeping `default.json` and `vpn.json`.
 
 Log: `/var/log/nordvpnd.log`. Status from SSH: `sudo /var/packages/NordVPNTransmission/target/bin/nordvpnd status`.

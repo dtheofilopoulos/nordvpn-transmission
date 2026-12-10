@@ -467,7 +467,7 @@ func (e *autoEngine) search(q string) ([]SearchResult, error) {
 	kind, base, key := e.cfg.SearchKind, e.cfg.SearchURL, e.sec.SearchKey
 	e.mu.Unlock()
 	if kind == "" || base == "" || key == "" {
-		return nil, errors.New("set up Prowlarr or Jackett first (side menu → Automation)")
+		return nil, errors.New("set up Prowlarr or Jackett first (side menu → Sorting & cleanup)")
 	}
 	var u string
 	hdr := http.Header{}

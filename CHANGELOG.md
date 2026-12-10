@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.2
+- Texts brought up to date: the search setup message points to Sorting & cleanup, and the DSM desktop notifications setting says they are short fixed sentences, with the details by email and on your devices
+- README: notifications on your devices, Radarr and Sonarr, Transmissionic put back after a Transmission update, routing by user where the kernel allows it, and the boot service
+
 ## 2.3.1
 - Routing by user on NAS models whose kernel has no owner match (DS720+ on DSM 7.2, among others): the helper sees that once and stops trying, with no more firewall errors in the log. The panel says plainly that DNS lookups use the NAS's own DNS there; Transmission's connections still go through the VPN by its bind address, with the kill switch
 
