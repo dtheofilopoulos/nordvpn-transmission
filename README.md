@@ -105,6 +105,12 @@ Log: `/var/log/nordvpnd.log`. Status from SSH: `sudo /var/packages/NordVPNTransm
 
 Go 1.24 or later. `./build.sh` writes `out/NordVPN_Transmission_<version>.spk`. Pushing to `main` builds a release and updates the Package Center source through GitHub Actions.
 
+# Support
+
+If it's useful to you, donations in Bitcoin are welcome:
+
+`bc1qykrusqhkp6dhryfcvj2xvygavrala2yufl9a2n`
+
 # Licence
 
 MIT. Includes [wireguard-go](https://git.zx2c4.com/wireguard-go) and the Go x/ libraries (see THIRD_PARTY_NOTICES). NordVPN and NordLynx are trademarks of Nord Security; this package isn't made or endorsed by Nord Security.
