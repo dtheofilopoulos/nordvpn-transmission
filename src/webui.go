@@ -377,6 +377,8 @@ var restoredNotify = logNotify
 
 func (d *daemon) watchWebUI() {
 	time.Sleep(45 * time.Second)
+	var goneChecked time.Time // zero until GitHub gave a clear answer
+	var goneTried time.Time
 	for {
 		// The Transmission the VPN loop already found (it looks every few
 		// seconds); a scan of its own only when that one isn't known yet.
@@ -394,6 +396,14 @@ func (d *daemon) watchWebUI() {
 					d.afterArchive(cfg, t, moved)
 				} else if len(dirs) > 0 {
 					webui.keep(dirs[0])
+					// Until GitHub gives a clear answer (no release yet,
+					// offline, rate-limited), asked again hourly.
+					if goneChecked.IsZero() && time.Since(goneTried) > time.Hour {
+						goneTried = time.Now()
+						if webui.replaceIfGone(dirs[0]) {
+							goneChecked = time.Now()
+						}
+					}
 				}
 			}
 		}
@@ -476,4 +486,48 @@ func (d *daemon) afterArchive(cfg Config, t *Transmission, moved []string) {
 		}
 		restoredNotify(cfg, "download", "Transmissionic is back", "Transmission was serving its default web UI from "+strings.Join(moved, ", ")+". That copy was archived (renamed to .stock-<date>) and Transmission restarted.")
 	}()
+}
+
+// replaceIfGone installs the latest web UI when the one installed belongs to
+// a release that no longer exists (the releases were renumbered, so the web
+// UI's own update check, which only offers higher numbers, would never offer
+// the new one). It reports whether it got a clear answer: done or nothing to
+// do. On false (GitHub unreachable, no release yet) it is asked again later.
+func (u *webuiUpdater) replaceIfGone(dir string) bool {
+	if _, err := os.Stat(dir + ".keep-original"); err == nil {
+		return true // the original web UI was put back on purpose
+	}
+	if ok, _ := isTransmissionic(dir); !ok {
+		return true
+	}
+	cur := installedWebUI(dir)
+	if cur == "" || !tagRe.MatchString(cur) {
+		return true
+	}
+	latest, err := latestWebUI()
+	if err != nil {
+		return false
+	}
+	if strings.TrimPrefix(latest, "v") == strings.TrimPrefix(cur, "v") {
+		return true
+	}
+	c := &http.Client{Timeout: 30 * time.Second}
+	resp, err := c.Get(webuiBase + "/tag/v" + strings.TrimPrefix(cur, "v"))
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+	case resp.StatusCode < 300:
+		return true // still released: the web UI's own check handles it
+	default:
+		return false
+	}
+	log.Printf("web UI %s is no longer released; installing %s", cur, latest)
+	if err := u.start(dir); err != nil {
+		log.Printf("web UI replacement didn't start: %v", err)
+		return false
+	}
+	return true
 }

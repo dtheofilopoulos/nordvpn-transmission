@@ -15,7 +15,7 @@
 * **DNS too, where the NAS allows it.** Everything Transmission's user sends goes through the VPN, name lookups included, while your home network stays reachable. Some DSM kernels (the DS720+ on DSM 7.2, for one) can't route by user; there Transmission's own connections still use the VPN, and name lookups use the NAS's DNS.
 * **See what it's doing:** the server and its flag, how long you've been connected, how much has gone through the VPN, and the last 7 days at a glance.
 * **Low-disk guard and Put back.** Downloads pause before the volume fills up and start again by themselves; what cleanup removed in the last two weeks can be put back with one tap.
-* **Health line.** One line in the web UI's VPN panel says everything is fine, or names the one thing to fix and where.
+* **Health check.** An icon beside Protected in the web UI's VPN panel: a tick when everything is fine, otherwise the one thing to fix and where.
 * **Check for leaks.** One tap looks, from the NAS, at where Transmission's traffic really goes: the address others see compared with your own, every connection Transmission has open, the kill switch and name lookups, each with a plain verdict.
 * **Notifications** when the VPN drops or comes back, when a download finishes and when RSS adds something: on your phone or computer straight from the NAS (turned on in Transmissionic, Settings → This device), by email (which can go to your phone through Pushover), and on the DSM desktop in short fixed sentences.
 * **RSS automation.** Feeds are checked on the NAS and matching new items are added to Transmission, set up from Transmissionic with a live preview.

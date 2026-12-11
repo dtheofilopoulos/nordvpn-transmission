@@ -91,3 +91,52 @@ func TestWebUIUpdate(t *testing.T) {
 		t.Error("ignored keep-original")
 	}
 }
+
+func TestWebUIReplaceIfGone(t *testing.T) {
+	pkg := tgz(t, map[string]string{"index.html": "<title>Transmissionic</title>", "version.txt": "v1.9.1\n", "js/app.js": "y"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/latest":
+			http.Redirect(w, r, "/releases/tag/v1.9.1", http.StatusFound)
+		case "/releases/tag/v1.9.1", "/releases/tag/v1.8.0":
+			w.Write([]byte("ok"))
+		case "/releases/download/v1.9.1/Transmissionic-webui-v1.9.1.tar.gz":
+			w.Write(pkg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	old := webuiBase
+	webuiBase = srv.URL + "/releases"
+	defer func() { webuiBase = old }()
+
+	mk := func(ver string) string {
+		dir := filepath.Join(t.TempDir(), "web")
+		os.MkdirAll(dir, 0755)
+		os.WriteFile(filepath.Join(dir, "index.html"), []byte("<title>Transmissionic</title>"), 0644)
+		os.WriteFile(filepath.Join(dir, "version.txt"), []byte(ver+"\n"), 0644)
+		return dir
+	}
+	wait := func(u *webuiUpdater) {
+		for i := 0; i < 100 && u.state("").Running; i++ {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	// A release that still exists is left alone, even when it isn't the latest
+	u := &webuiUpdater{}
+	dir := mk("v1.8.0")
+	u.replaceIfGone(dir)
+	wait(u)
+	if installedWebUI(dir) != "v1.8.0" {
+		t.Error("replaced a web UI whose release still exists")
+	}
+	// One from releases that are gone (renumbered) is replaced by the latest
+	u = &webuiUpdater{}
+	dir = mk("v2.7.1")
+	u.replaceIfGone(dir)
+	wait(u)
+	if installedWebUI(dir) != "v1.9.1" {
+		t.Errorf("not replaced: %q", installedWebUI(dir))
+	}
+}
