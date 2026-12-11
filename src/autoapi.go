@@ -138,6 +138,7 @@ func (d *daemon) autoRoutes(mux *http.ServeMux, guard guardFunc) {
 	d.toolRoutes(mux, guard)
 	d.leakRoutes(mux, guard)
 	d.undoRoutes(mux, guard)
+	d.healthRoutes(mux, guard)
 	mux.HandleFunc("/vpn/shortcut-key", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]string{"key": auto.shortcutKey(false)})
 	}))

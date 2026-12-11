@@ -222,3 +222,38 @@ func TestReadTorrentFileRefusesLinks(t *testing.T) {
 		t.Error("read a folder")
 	}
 }
+
+func TestHealthBootUnit(t *testing.T) {
+	old := bootUnit
+	defer func() { bootUnit = old }()
+	tmp := t.TempDir()
+	bootUnit = filepath.Join(tmp, "missing.service")
+	// A package folder of its own (with INFO), so nothing real is read
+	oldInfo, oldVar, oldRoot := pkgInfo, varDir, rootDir
+	defer func() { pkgInfo, varDir, rootDir = oldInfo, oldVar, oldRoot }()
+	pkgInfo, varDir, rootDir = filepath.Join(tmp, "INFO"), filepath.Join(tmp, "var"), filepath.Join(tmp, "root")
+	_ = os.WriteFile(filepath.Join(tmp, "INFO"), []byte("package=x\n"), 0644)
+	auto.mu.Lock()
+	oldLoaded, oldCfg := auto.loaded, auto.cfg
+	auto.loaded = false
+	auto.mu.Unlock()
+	defer func() {
+		auto.mu.Lock()
+		auto.loaded, auto.cfg = oldLoaded, oldCfg
+		auto.mu.Unlock()
+	}()
+	d := &daemon{}
+	h := d.health()
+	found := false
+	for _, c := range h.Checks {
+		if c.ID == "boot" {
+			found = true
+			if c.OK || c.Fix == "" {
+				t.Errorf("missing unit: %+v", c)
+			}
+		}
+	}
+	if !found || h.OK {
+		t.Errorf("health: %+v", h)
+	}
+}

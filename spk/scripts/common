@@ -15,3 +15,28 @@ system_stopping() {
     [ "$st" = stopping ] && return 0
     systemctl list-jobs 2>/dev/null | grep -Eq '(shutdown|reboot|poweroff|halt)\.target'
 }
+
+# note_stop: when the package is stopped outside a shutdown, what the NAS was
+# doing at that moment (its state, its queued jobs, and which DSM update or
+# package processes were running), kept in the package's folder. A stop
+# during a DSM update turns the VPN off today; this shows how such a stop
+# can be told apart from you stopping the package, so it can be fixed for
+# certain. Kept short: the last 300 lines.
+note_stop() {
+    f="$VAR/stop-events.log"
+    {
+        echo "=== $(date '+%Y-%m-%d %H:%M:%S') stop (package status: ${SYNOPKG_PKG_STATUS:-none})"
+        echo "system: $(systemctl is-system-running 2>/dev/null)"
+        systemctl list-jobs --no-legend 2>/dev/null | head -20 | sed 's/^/job: /'
+        # Found in one pass; only the matching ones are read further.
+        for c in $(grep -lE 'upgrade|update|synopkg|pkgctl|install|syno_bootup|synoha|hibernat|shutdown|poweroff|reboot' /proc/[0-9]*/comm 2>/dev/null); do
+            # The process name and the program it runs, never its
+            # arguments (another program's arguments can hold a secret).
+            p=${c%/comm}
+            echo "proc: $(cat "$c" 2>/dev/null) $(tr '\0' '\n' < "$p/cmdline" 2>/dev/null | head -n 1 | cut -c1-120)"
+        done
+    } >> "$f" 2>/dev/null
+    tail -n 300 "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null
+    chmod 644 "$f" 2>/dev/null
+}
+

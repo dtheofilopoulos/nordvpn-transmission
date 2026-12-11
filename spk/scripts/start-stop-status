@@ -26,6 +26,7 @@ case "$1" in
         exit 0
         ;;
     stop)
+        ( note_stop ) >/dev/null 2>&1 || true
         set_state off
         log "VPN stopped; Transmission gets its own network settings back"
         exit 0

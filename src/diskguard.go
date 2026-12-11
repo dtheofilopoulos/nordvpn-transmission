@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
 // dlDir: Transmission's download folder, as last asked (automation round only).
 var dlDir struct {
+	sync.Mutex
 	dir string
 	at  time.Time
 }
@@ -28,16 +30,21 @@ func diskResumeAt(minGB int) int64 {
 }
 
 func (d *daemon) freeSpace() (int64, error) {
-	// The download folder is asked for every 10 minutes, not every minute.
-	if dlDir.dir == "" || time.Since(dlDir.at) > 10*time.Minute {
+	// The download folder is asked for every 10 minutes, not every minute
+	// (the automation round and the health check both use it).
+	dlDir.Lock()
+	dir, fresh := dlDir.dir, time.Since(dlDir.at) <= 10*time.Minute
+	dlDir.Unlock()
+	if dir == "" || !fresh {
 		sess, err := d.rpcCall("session-get", map[string]any{"fields": []string{"download-dir"}}, transmissionLogin())
 		if err != nil {
 			return 0, err
 		}
-		dlDir.dir, _ = sess["download-dir"].(string)
-		dlDir.at = time.Now()
+		dir, _ = sess["download-dir"].(string)
+		dlDir.Lock()
+		dlDir.dir, dlDir.at = dir, time.Now()
+		dlDir.Unlock()
 	}
-	dir := dlDir.dir
 	out, err := d.rpcCall("free-space", map[string]any{"path": dir}, transmissionLogin())
 	if err != nil {
 		return 0, err

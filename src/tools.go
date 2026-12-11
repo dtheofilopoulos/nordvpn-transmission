@@ -497,7 +497,13 @@ func (d *daemon) toolRoutes(mux *http.ServeMux, guard guardFunc) {
 	mux.HandleFunc("/vpn/logs", guard("GET", func(w http.ResponseWriter, r *http.Request) {
 		src := r.URL.Query().Get("src")
 		path := logPath
-		if src == "transmission" {
+		if src == "stops" {
+			path = filepath.Join(varDir, "stop-events.log")
+			if _, err := os.Stat(path); err != nil {
+				reply(w, 200, map[string]any{"lines": []string{"The package hasn't been stopped since this was added."}, "path": path})
+				return
+			}
+		} else if src == "transmission" {
 			path = d.transmissionLog()
 			if path == "" {
 				reply(w, 404, map[string]string{"error": "couldn't find Transmission's log file"})

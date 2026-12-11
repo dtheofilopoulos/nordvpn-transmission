@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.0
+- A health check for the web UI's VPN panel: the VPN, whether the helper starts after a restart of the NAS, Transmission and the login saved for automation, backups on schedule, and free space on the download volume (below the low-disk guard's limit, or under 1 GB when the guard is off), each with what to do when it isn't right
+- Each time the package is stopped outside a shutdown, what the NAS was doing is noted, with the names of the programs running but never their arguments (Logs → Package stops in the web UI), to find out for certain how a DSM update stops the package so the VPN can stay on through it
+
 ## 2.5.1
 - Talks to Transmission with one request per call instead of two, and reads large torrent lists as they arrive instead of holding them twice in memory
 - Writes to the NAS's disks far less often (status and history every 30 to 60 minutes, feed checks that add nothing at most hourly), so the disks can sleep
