@@ -6,18 +6,29 @@
 <title>NordVPN Transmission</title>
 <link rel="icon" href="icon.png">
 <style>
+  @font-face { font-family: "Manrope"; font-style: normal; font-display: swap; font-weight: 200 800;
+    src: url("manrope.woff2") format("woff2-variations"), url("manrope.woff2") format("woff2");
+    unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family: "Manrope"; font-style: normal; font-display: swap; font-weight: 200 800;
+    src: url("manrope-greek.woff2") format("woff2-variations"), url("manrope-greek.woff2") format("woff2");
+    unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF; }
   :root {
-    --bg: #f6f7fb; --panel: #ffffff; --line: #e6e9f0; --text: #141a2b; --muted: #6b7489;
-    --primary: #3b6cf6; --primary-text: #2a56d8; --primary-soft: rgba(59,108,246,.12); --ok: #1f9d63; --ok-text: #137a4a; --bad: #d64545; --warn: #c98a14;
-    --r: 10px; --r-lg: 14px;
+    color-scheme: light dark;
+    --bg: #f6f7fb; --panel: #ffffff; --field: #ffffff; --line: #e6e9f0; --text: #0f172a; --muted: #5f6e84;
+    --primary: #4363ee; --primary-hi: #5673f0; --primary-text: #3b57d1; --primary-soft: rgba(67,99,238,.12); --on-primary: #ffffff;
+    --ok: #10b981; --ok-text: #047857; --bad: #dc2626; --warn: #f59e0b; --warn-text: #b45309;
+    --font: "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --r-sm: 5px; --r: 10px; --r-lg: 14px;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #070d1b; --panel: #0d162b; --line: #222d45; --text: #e8ecf6; --muted: #8a94a8;
-            --primary: #6f8cff; --primary-text: #8ea4ff; --primary-soft: rgba(111,140,255,.16); --ok: #3ccf8e; --ok-text: #3ccf8e; --bad: #ff6b6b; --warn: #f0b44c; }
+    :root { --bg: #0a1224; --panel: #111b31; --field: #0a1224; --line: #222d45; --text: #eff4fc; --muted: #9da8be;
+      --primary: #7598fe; --primary-hi: #8ea9fe; --primary-text: #8ea9fe; --primary-soft: rgba(117,152,254,.16); --on-primary: #0a1224;
+      --ok: #43d59a; --ok-text: #34d399; --bad: #fd6a76; --warn: #fcbf3c; --warn-text: #fbbf24; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
-         font: 15px/1.45 "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+         font: 15px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
   main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
   header img { width: 36px; height: 36px; border-radius: 9px; }
@@ -44,7 +55,7 @@
   input[type=password], input[type=text] { width: 260px; }
   input[type=number] { width: 110px; }
   button { height: 36px; border: 0; border-radius: var(--r); padding: 0 16px; font: inherit; font-size: 14px; font-weight: 600;
-           cursor: pointer; background: var(--primary); color: #fff; }
+           cursor: pointer; background: var(--primary); color: var(--on-primary); }
   button.ghost { background: var(--primary-soft); color: var(--primary-text); }
   button:disabled { opacity: .5; cursor: default; }
   .switch { position: relative; width: 44px; height: 24px; flex: none; }
@@ -55,8 +66,8 @@
   .switch input:checked + span { background: var(--primary); }
   .switch input:checked + span::after { transform: translateX(20px); }
   .note { padding: 0 24px 16px; color: var(--muted); font-size: 13px; }
-  .note.bad { color: var(--bad); } .note.warn { color: var(--warn); }
-  pre { margin: 0; padding: 12px 24px 16px; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted);
+  .note.bad { color: var(--bad); } .note.warn { color: var(--warn-text); }
+  pre { margin: 0; padding: 12px 24px 16px; font: 12px/1.5 var(--mono); color: var(--muted);
         max-height: 260px; overflow: auto; white-space: pre-wrap; }
   .banner { background: var(--panel); border: 1px solid var(--bad); color: var(--bad); border-radius: var(--r-lg);
             padding: 14px 24px; margin: 0 0 16px; font-size: 14px; }
@@ -88,7 +99,7 @@
 .hist .bar i { display: block; height: 100%; border-radius: 4px; background: var(--ok, #22c55e); }
 .hist .bar.off i { background: transparent; }
 .hist .t { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; font-size: 13px; }
-.hist .t b { color: var(--warn, #f59e0b); font-weight: 600; }
+.hist .t b { color: var(--warn-text); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -345,11 +356,11 @@ function render(s) {
     ? flag(s.server_country) + ((s.server_city || "").split(",")[0].trim() ? (s.server_city || "").split(",")[0].trim() + " · " : "") + s.server
     : (s.server_city ? s.server_city + " · " : "") + s.server;
   $("sourceRow").hidden = !s.source;
-  if (s.source) { $("sourceValue").textContent = s.source; $("sourceValue").style.color = /^OK/.test(s.source) ? "" : "var(--warn)"; }
+  if (s.source) { $("sourceValue").textContent = s.source; $("sourceValue").style.color = /^OK/.test(s.source) ? "" : "var(--warn-text)"; }
   // The value stays short; a reason goes under the label, where it has room.
   const urOff = s.enabled && s.user_route && s.user_route !== "on";
   $("userRoute").textContent = !s.enabled ? "–" : s.user_route === "on" ? "Through the VPN" : urOff ? "Not covered" : "–";
-  $("userRoute").style.color = urOff ? "var(--warn)" : "";
+  $("userRoute").style.color = urOff ? "var(--warn-text)" : "";
   $("userRouteNote").textContent = urOff ? s.user_route + "." : "Tracker lookups and anything else Transmission's user sends.";
   const n = s.notify || {};
   if (!busy) {

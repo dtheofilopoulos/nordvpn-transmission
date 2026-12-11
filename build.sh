@@ -12,6 +12,8 @@ cp scripts/root-helper.sh stage/pkg/bin/
 cp -r spk/ui stage/pkg/ui
 cp src/panel.html stage/pkg/ui/index.html
 cp src/icon.png stage/pkg/ui/icon.png
+cp src/manrope.woff2 stage/pkg/ui/manrope.woff2
+cp src/manrope-greek.woff2 stage/pkg/ui/manrope-greek.woff2
 sed -i "s/@VERSION@/$VER-$BUILD/" stage/pkg/ui/config
 chmod 755 stage/pkg/ui/index.cgi
 cp LICENSE THIRD_PARTY_NOTICES stage/pkg/

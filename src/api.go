@@ -176,6 +176,14 @@ var panelHTML []byte
 //go:embed icon.png
 var iconPNG []byte
 
+// Manrope, the typeface Transmissionic uses (SIL Open Font License).
+//
+//go:embed manrope.woff2
+var manropeWOFF2 []byte
+
+//go:embed manrope-greek.woff2
+var manropeGreekWOFF2 []byte
+
 var lastPublished []byte
 var lastPublishedAt time.Time
 
@@ -999,6 +1007,17 @@ func (d *daemon) routes() http.Handler {
 	}
 	mux.HandleFunc("/icon.png", icon)
 	mux.HandleFunc("/vpn/icon.png", icon)
+	font := func(b []byte) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "font/woff2")
+			w.Header().Set("Cache-Control", "max-age=604800")
+			_, _ = w.Write(b)
+		}
+	}
+	mux.HandleFunc("/manrope.woff2", font(manropeWOFF2))
+	mux.HandleFunc("/vpn/manrope.woff2", font(manropeWOFF2))
+	mux.HandleFunc("/manrope-greek.woff2", font(manropeGreekWOFF2))
+	mux.HandleFunc("/vpn/manrope-greek.woff2", font(manropeGreekWOFF2))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(gzWriter{w, strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")}, r)
 	})

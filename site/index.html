@@ -3,14 +3,35 @@
 <title>NordVPN Transmission – Package Center source</title>
 <link rel="icon" href="icons/icon_64.png">
 <style>
-body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#070d1b;color:#e8ecf6}
-main{max-width:640px;margin:0 auto;padding:48px 20px}
-img{width:72px;height:72px;border-radius:16px}
-h1{font-size:24px;margin:16px 0 4px}
-p{color:#8a94a8}
-code{display:block;background:#0d162b;border:1px solid #222d45;border-radius:10px;padding:12px 14px;color:#e8ecf6;overflow-wrap:anywhere}
-ol{padding-left:20px} li{margin:6px 0}
-a{color:#6f8cff}
+  @font-face { font-family: "Manrope"; font-style: normal; font-display: swap; font-weight: 200 800;
+    src: url("manrope.woff2") format("woff2-variations"), url("manrope.woff2") format("woff2");
+    unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+  @font-face { font-family: "Manrope"; font-style: normal; font-display: swap; font-weight: 200 800;
+    src: url("manrope-greek.woff2") format("woff2-variations"), url("manrope-greek.woff2") format("woff2");
+    unicode-range: U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7fb; --panel: #ffffff; --field: #ffffff; --line: #e6e9f0; --text: #0f172a; --muted: #5f6e84;
+    --primary: #4363ee; --primary-hi: #5673f0; --primary-text: #3b57d1; --primary-soft: rgba(67,99,238,.12); --on-primary: #ffffff;
+    --ok: #10b981; --ok-text: #047857; --bad: #dc2626; --warn: #f59e0b; --warn-text: #b45309;
+    --font: "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --r-sm: 5px; --r: 10px; --r-lg: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0a1224; --panel: #111b31; --field: #0a1224; --line: #222d45; --text: #eff4fc; --muted: #9da8be;
+      --primary: #7598fe; --primary-hi: #8ea9fe; --primary-text: #8ea9fe; --primary-soft: rgba(117,152,254,.16); --on-primary: #0a1224;
+      --ok: #43d59a; --ok-text: #34d399; --bad: #fd6a76; --warn: #fcbf3c; --warn-text: #fbbf24; }
+  }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 var(--font); -webkit-font-smoothing: antialiased; }
+  main { max-width: 640px; margin: 0 auto; padding: 48px 20px; }
+  img { width: 72px; height: 72px; }
+  h1 { font-size: 24px; font-weight: 700; margin: 16px 0 4px; }
+  p { color: var(--muted); }
+  code { display: block; margin-top: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+    padding: 12px 14px; color: var(--text); font: 14px/1.5 var(--mono); overflow-wrap: anywhere; }
+  ol { padding-left: 20px; } li { margin: 8px 0; }
+  a { color: var(--primary-text); font-weight: 600; text-decoration: none; }
 </style></head>
 <body><main>
 <img src="icons/icon_256.png" alt="">
