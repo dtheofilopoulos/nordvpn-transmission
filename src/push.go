@@ -40,6 +40,9 @@ type PushSub struct {
 	Auth     string    `json:"auth"`
 	Name     string    `json:"name,omitempty"` // device, for the list
 	Added    time.Time `json:"added"`
+	// Moved to Transmissionist, which sends to it now. Kept here only to
+	// reach the device while Transmissionist isn't running.
+	Moved bool `json:"moved,omitempty"`
 }
 
 type pushStore struct {
@@ -197,11 +200,43 @@ func (p *pushStore) Remove(endpoint string) bool {
 	return found
 }
 
+// Count: devices this helper sends to itself (not those moved to Transmissionist).
 func (p *pushStore) Count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.load()
+	n := 0
+	for _, x := range p.subs {
+		if !x.Moved {
+			n++
+		}
+	}
+	return n
+}
+
+// CountAll: with the devices moved to Transmissionist.
+func (p *pushStore) CountAll() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.load()
 	return len(p.subs)
+}
+
+// MarkMoved: these devices are Transmissionist's now.
+func (p *pushStore) MarkMoved(endpoints []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.load()
+	set := map[string]bool{}
+	for _, e := range endpoints {
+		set[e] = true
+	}
+	for i := range p.subs {
+		if set[p.subs[i].Endpoint] {
+			p.subs[i].Moved = true
+		}
+	}
+	p.save()
 }
 
 func (p *pushStore) Has(endpoint string) bool {
@@ -225,13 +260,21 @@ type PushMsg struct {
 	URL   string `json:"url,omitempty"`
 }
 
-// Send delivers to every device; devices the push service says are gone are
-// forgotten. It returns the first error, if no device got the message.
-func (p *pushStore) Send(m PushMsg, urgent bool) error {
+// Send delivers to every device this helper sends to (with moved ones too
+// when Transmissionist can't be reached); devices the push service says are
+// gone are forgotten. It returns the first error, if no device got it.
+func (p *pushStore) Send(m PushMsg, urgent bool) error { return p.send(m, urgent, false) }
+
+func (p *pushStore) send(m PushMsg, urgent, withMoved bool) error {
 	p.mu.Lock()
 	p.load()
 	key := p.key
-	subs := append([]PushSub(nil), p.subs...)
+	var subs []PushSub
+	for _, x := range p.subs {
+		if !x.Moved || withMoved {
+			subs = append(subs, x)
+		}
+	}
 	p.mu.Unlock()
 	if len(subs) == 0 {
 		return nil

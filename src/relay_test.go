@@ -18,6 +18,8 @@ func TestRelayToTransmissionist(t *testing.T) {
 	defer func() { rootDir, tmPkgDir = oldRoot, oldTM }()
 	push = &pushStore{}
 	handOver.done = false
+	tmRefuseRoot = false
+	defer func() { tmRefuseRoot = true }()
 
 	// Not installed: nothing to hand over to.
 	if err := tmNotify(PushMsg{Title: "x"}, false); err != errNoTM {
@@ -26,7 +28,7 @@ func TestRelayToTransmissionist(t *testing.T) {
 	var got []string
 	var imported map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Tm-Key") != strings.Repeat("k", 48) {
+		if r.Header.Get("X-Tm-Key") != strings.Repeat("a", 48) {
 			w.WriteHeader(403)
 			return
 		}
@@ -42,7 +44,7 @@ func TestRelayToTransmissionist(t *testing.T) {
 	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
 	os.MkdirAll(filepath.Join(tmPkgDir, "var"), 0755)
 	os.MkdirAll(filepath.Join(tmPkgDir, "target", "ui"), 0755)
-	os.WriteFile(filepath.Join(tmPkgDir, "var", "notify.key"), []byte(strings.Repeat("k", 48)+"\n"), 0600)
+	os.WriteFile(filepath.Join(tmPkgDir, "var", "notify.key"), []byte(strings.Repeat("a", 48)+"\n"), 0600)
 	os.WriteFile(filepath.Join(tmPkgDir, "target", "ui", "port.txt"), []byte(port), 0644)
 
 	ua, _ := ecdh.P256().GenerateKey(rand.Reader)
@@ -61,8 +63,8 @@ func TestRelayToTransmissionist(t *testing.T) {
 	if subs, _ := imported["subs"].([]any); len(subs) != 1 || imported["d"] == "" {
 		t.Fatal("devices not handed over", imported)
 	}
-	if push.Count() != 0 {
-		t.Fatal("handed-over devices kept here too")
+	if push.Count() != 0 || push.CountAll() != 1 {
+		t.Fatal("handed-over devices: want kept as moved only", push.Count(), push.CountAll())
 	}
 	if tmDevices() != 2 {
 		t.Fatal("devices count")

@@ -73,15 +73,20 @@ func notify(c Config, kind, title, msg string) error {
 	}
 	urgent := kind == "vpn" && strings.Contains(strings.ToLower(title), "lost")
 	m := PushMsg{Title: title, Body: msg, Tag: tag}
-	if title != "Download finished" { // Transmissionist notices those itself
-		if err := tmNotify(m, urgent); err != nil && !errors.Is(err, errNoTM) {
-			errs = append(errs, err)
-		}
+	var relayErr error
+	if title != "Download finished" {
+		relayErr = tmNotify(m, urgent)
+	} else if tmDevices() < 0 { // Transmissionist notices those itself, when it runs
+		relayErr = errNoTM
 	}
-	// Devices signed up here (without Transmissionist, or with an older
-	// Transmissionic) get it from here.
-	if push.Count() > 0 {
-		if err := push.Send(m, urgent); err != nil {
+	tmDown(errors.Is(relayErr, errNoTM) && push.CountAll() > push.Count())
+	if relayErr != nil && !errors.Is(relayErr, errNoTM) {
+		errs = append(errs, relayErr)
+	}
+	// Devices signed up here get it from here; those moved to Transmissionist
+	// too while it doesn't answer.
+	if push.CountAll() > 0 {
+		if err := push.send(m, urgent, errors.Is(relayErr, errNoTM)); err != nil {
 			errs = append(errs, err)
 		}
 	}

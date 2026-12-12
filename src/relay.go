@@ -13,12 +13,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -29,14 +32,13 @@ var tmClient = &http.Client{Timeout: 25 * time.Second}
 // tmAddr: Transmissionist's local address and its key, if it's installed and
 // running (it writes the key at start).
 func tmAddr() (string, string, bool) {
-	k, err := os.ReadFile(filepath.Join(tmPkgDir, "var", "notify.key"))
-	key := strings.TrimSpace(string(k))
-	if err != nil || len(key) < 32 {
+	key := strings.TrimSpace(string(readPlain(filepath.Join(tmPkgDir, "var", "notify.key"), 256)))
+	if !hexKey.MatchString(key) {
 		return "", "", false
 	}
 	port := 9092
-	if b, err := os.ReadFile(filepath.Join(tmPkgDir, "target", "ui", "port.txt")); err == nil {
-		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n > 0 && n < 65536 {
+	if b := readPlain(filepath.Join(tmPkgDir, "target", "ui", "port.txt"), 16); b != nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n >= 1024 && n < 65536 {
 			port = n
 		}
 	}
@@ -54,6 +56,10 @@ func tmPost(path string, v any) (map[string]any, error) {
 	req.Header.Set("X-Tm-Key", key)
 	resp, err := tmClient.Do(req)
 	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return nil, fmt.Errorf("Transmissionist didn't answer in time")
+		}
 		return nil, errNoTM
 	}
 	defer resp.Body.Close()
@@ -71,13 +77,36 @@ func tmPost(path string, v any) (map[string]any, error) {
 
 var errNoTM = errors.New("Transmissionist isn't there")
 
+var tmRefuseRoot = true // tests write these files as root
+
+var hexKey = regexp.MustCompile(`^[0-9a-f]{48}$`)
+
+// readPlain reads a small file the Transmissionist package owns: a plain
+// file only (not a link to something else), never owned by root.
+func readPlain(path string, max int64) []byte {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > max {
+		return nil
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == 0 && tmRefuseRoot {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 var handOver struct {
 	sync.Mutex
 	done bool
 }
 
 // tmHandOverDevices moves the devices signed up here to Transmissionist,
-// once. It only takes them while it has none of its own.
+// once. It only takes them while it has none of its own (or has these
+// already, with the same key). They stay here, marked as moved, to be reached
+// from here while Transmissionist isn't running.
 func tmHandOverDevices() {
 	handOver.Lock()
 	defer handOver.Unlock()
@@ -87,7 +116,12 @@ func tmHandOverDevices() {
 	push.mu.Lock()
 	push.load()
 	key := push.key
-	subs := append([]PushSub(nil), push.subs...)
+	var subs []PushSub
+	for _, x := range push.subs {
+		if !x.Moved {
+			subs = append(subs, x)
+		}
+	}
 	push.mu.Unlock()
 	if key == nil || len(subs) == 0 {
 		return // nothing to move (yet)
@@ -98,16 +132,16 @@ func tmHandOverDevices() {
 	if err != nil {
 		return // try again next time
 	}
+	// Asked again only after a restart: if it didn't take them (it has
+	// devices of its own), these stay with this helper.
+	handOver.done = true
 	if took, _ := out["took"].(bool); took {
-		handOver.done = true
+		eps := make([]string, 0, len(subs))
 		for _, s := range subs {
-			push.Remove(s.Endpoint)
+			eps = append(eps, s.Endpoint)
 		}
+		push.MarkMoved(eps)
 		log.Printf("notifications: %d device(s) moved to Transmissionist", len(subs))
-	} else {
-		// It has devices of its own: these stay here and get messages from
-		// here (a device can't be in both). Asked again only after a restart.
-		handOver.done = true
 	}
 }
 
@@ -116,6 +150,23 @@ func tmNotify(m PushMsg, urgent bool) error {
 	tmHandOverDevices()
 	_, err := tmPost("/transmissionist/hook/notify", map[string]any{"title": m.Title, "body": m.Body, "tag": m.Tag, "urgent": urgent})
 	return err
+}
+
+var tmDownWarned struct {
+	sync.Mutex
+	on bool
+}
+
+// tmDown logs once when moved devices are reached from here instead.
+func tmDown(down bool) {
+	tmDownWarned.Lock()
+	defer tmDownWarned.Unlock()
+	if down && !tmDownWarned.on {
+		log.Printf("notifications: Transmissionist doesn't answer; its devices get them from here meanwhile")
+	} else if !down && tmDownWarned.on {
+		log.Printf("notifications: Transmissionist answers again")
+	}
+	tmDownWarned.on = down
 }
 
 // tmDevices: how many devices Transmissionist sends to, -1 without it.
