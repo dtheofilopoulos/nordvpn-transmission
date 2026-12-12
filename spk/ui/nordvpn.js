@@ -21,10 +21,12 @@ Ext.define("SYNO.SDS.NordVPNTransmission.Window", {
             resizable: true,
             maximizable: true,
             minimizable: true,
-            width: 780,
-            height: 680,
-            minWidth: 420,
-            minHeight: 360,
+            // On a phone or a small window: fit the screen, opened full size.
+            width: Math.min(780, Math.max(320, (window.innerWidth || 780) - 16)),
+            height: Math.min(680, Math.max(300, (window.innerHeight || 680) - 60)),
+            maximized: (window.innerWidth || 1000) < 820,
+            minWidth: 320,
+            minHeight: 300,
             layout: "fit",
             items: [{
                 xtype: "box",
