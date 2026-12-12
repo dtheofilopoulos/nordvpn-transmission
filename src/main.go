@@ -1549,6 +1549,7 @@ func (d *daemon) step() {
 	s.Source = sourceStatus()
 	np := prefsOf(cfg)
 	s.Notify = &NotifyStatus{DSM: np.DSM, DSMAvailable: which("synodsmnotify") != "synodsmnotify", VPN: np.VPN, Downloads: np.Downloads,
+		Devices: push.Count(), TMDevices: tmDevicesCached(),
 		MailTo: np.Mail.To, MailHost: np.Mail.Host, MailPort: np.Mail.Port, MailUser: np.Mail.User, MailFrom: np.Mail.From, MailPassword: mailPassword() != ""}
 	s.APIPort = apiPort(cfg)
 	// Registered first, so that every way out of this round is seen by the
@@ -1805,6 +1806,13 @@ func runDaemon() error {
 	// Fetch NordVPN's country list early (it's large), so the web UI's
 	// country picker is filled straight away; refresh it daily.
 	go keep("downloads watch", d.watchDownloads)
+	go keep("notifications hand-over", func() {
+		for { // devices signed up here move to Transmissionist once it's there
+			time.Sleep(2 * time.Minute)
+			tmHandOverDevices()
+			time.Sleep(8 * time.Minute)
+		}
+	})
 	go keep("RSS", d.runRSS)
 	go keep("automation", d.runAutomation)
 	go keep("web UI watch", d.watchWebUI)

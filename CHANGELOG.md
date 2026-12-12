@@ -3,6 +3,7 @@
 ## 1.2.0
 The releases are renumbered: this is the first under the new numbers, with everything from before in it. It installs over an older version only after uninstalling that one (see below); from here on, updates come through Package Center as usual.
 
+- With Transmissionist installed, notifications on phones and computers go out through it (it reports finished downloads itself); the devices signed up here move over to it by themselves
 - Only Transmission uses NordVPN (NordLynx, with your access token); DSM and everything else keep your normal connection
 - P2P servers in the country you choose or the fastest near you; a server that stops answering is replaced within a minute, also during a NordVPN outage
 - Kill switch in two layers, through upgrades, a stopped helper and reboots; "Protected" only when Transmission's own connections are on the VPN

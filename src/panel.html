@@ -188,6 +188,10 @@
       <span class="value" id="mailValue">Off</span>
       <button class="ghost" id="editMail">Set up</button>
     </div>
+    <div class="row">
+      <div class="label">On phones and computers<small id="devState">Turned on in Transmissionic → Settings → This device.</small></div>
+      <span class="value" id="devValue">None</span>
+    </div>
     <div class="edit" id="mailEdit" hidden>
       <div class="edit-row">
         <input type="email" id="mailTo" aria-label="Send to" placeholder="Send to, e.g. yourkey@pomail.net" autocomplete="off" spellcheck="false">
@@ -215,7 +219,7 @@
       <label class="switch"><input type="checkbox" id="nVPN" aria-label="Notify when the VPN is lost and back"><span></span></label>
     </div>
     <div class="row">
-      <div class="label">Finished downloads</div>
+      <div class="label">Finished downloads<small id="dlNote" hidden>On the DSM desktop and by email. On phones and computers, Transmissionist reports them (set in its settings).</small></div>
       <label class="switch"><input type="checkbox" id="nDownloads" aria-label="Notify about finished downloads"><span></span></label>
     </div>
     <div class="row">
@@ -368,6 +372,12 @@ function render(s) {
   }
   $("dsmRow").hidden = n.dsm_available === false;
   $("mailValue").textContent = n.mail_to || "Off";
+  const tm = typeof n.tm_devices === "number" ? n.tm_devices : -1, devs = (n.devices || 0) + Math.max(tm, 0);
+  $("dlNote").hidden = tm < 0;
+  $("devValue").textContent = devs ? devs + (devs === 1 ? " device" : " devices") : "None";
+  $("devState").textContent = tm >= 0
+    ? "Sent by Transmissionist, which also reports finished downloads (set in its settings). Turned on in Transmissionic → Settings → This device."
+    : "Turned on in Transmissionic → Settings → This device. With Transmissionist installed, it sends them.";
   $("editMail").textContent = n.mail_to ? "Change" : "Set up";
   $("uptimeRow").hidden = !s.connected_since;
   if (s.connected_since) $("uptime").textContent = since(s.connected_since);

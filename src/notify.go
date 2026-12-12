@@ -31,6 +31,8 @@ type NotifyStatus struct {
 	MailUser     string `json:"smtp_user,omitempty"`
 	MailFrom     string `json:"smtp_from,omitempty"`
 	MailPassword bool   `json:"smtp_password,omitempty"`
+	Devices      int    `json:"devices"`    // phones and computers signed up here
+	TMDevices    int    `json:"tm_devices"` // with Transmissionist: those it sends to; -1 without it
 }
 
 type notifyPrefs struct {
@@ -62,14 +64,24 @@ func notify(c Config, kind, title, msg string) error {
 			errs = append(errs, err)
 		}
 	}
-	// Phones and computers that turned notifications on in the web UI.
-	if push.Count() > 0 {
-		tag := kind + "-" + title
-		if kind == "vpn" {
-			tag = "vpn" // "back" replaces "lost" on the lock screen
+	// Phones and computers that turned notifications on in the web UI: sent
+	// by Transmissionist when it's installed (it notices finished downloads
+	// itself), otherwise from here.
+	tag := kind + "-" + title
+	if kind == "vpn" {
+		tag = "vpn" // "back" replaces "lost" on the lock screen
+	}
+	urgent := kind == "vpn" && strings.Contains(strings.ToLower(title), "lost")
+	m := PushMsg{Title: title, Body: msg, Tag: tag}
+	if title != "Download finished" { // Transmissionist notices those itself
+		if err := tmNotify(m, urgent); err != nil && !errors.Is(err, errNoTM) {
+			errs = append(errs, err)
 		}
-		urgent := kind == "vpn" && strings.Contains(strings.ToLower(title), "lost")
-		if err := push.Send(PushMsg{Title: title, Body: msg, Tag: tag}, urgent); err != nil {
+	}
+	// Devices signed up here (without Transmissionist, or with an older
+	// Transmissionic) get it from here.
+	if push.Count() > 0 {
+		if err := push.Send(m, urgent); err != nil {
 			errs = append(errs, err)
 		}
 	}
