@@ -76,10 +76,17 @@ func notify(c Config, kind, title, msg string) error {
 	var relayErr error
 	if title != "Download finished" {
 		relayErr = tmNotify(m, urgent)
-	} else if tmDevices() < 0 { // Transmissionist notices those itself, when it runs
+	} else if _, _, ok := tmAddr(); !ok {
 		relayErr = errNoTM
+	} else { // Transmissionist notices those itself, when it runs
+		_, relayErr = tmPost("/transmissionist/hook/hello", map[string]any{})
 	}
-	tmDown(errors.Is(relayErr, errNoTM) && push.CountAll() > push.Count())
+	switch {
+	case errors.Is(relayErr, errNoTM) && push.CountAll() > push.Count():
+		tmDown(true)
+	case relayErr == nil:
+		tmDown(false)
+	}
 	if relayErr != nil && !errors.Is(relayErr, errNoTM) {
 		errs = append(errs, relayErr)
 	}

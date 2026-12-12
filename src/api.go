@@ -843,7 +843,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("/vpn/notify/test", guard("POST", func(w http.ResponseWriter, r *http.Request) {
 		cfg, _ := loadConfig()
 		p := prefsOf(cfg)
-		if !p.DSM && p.Mail.To == "" && push.Count() == 0 && tmDevices() <= 0 {
+		if !p.DSM && p.Mail.To == "" && push.CountAll() == 0 && tmDevices() <= 0 {
 			reply(w, 400, map[string]string{"error": "turn on DSM notifications, set up email, or turn notifications on on a device first"})
 			return
 		}
