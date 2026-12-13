@@ -120,7 +120,15 @@ func (d *daemon) scanOrphans() ([]Orphan, error) {
 	if auto.cfg.BackupDir != "" {
 		skipDirs[cleanDir(auto.cfg.BackupDir)] = true // the backups live there
 	}
+	// Folders sorting moves finished torrents into are libraries: what stays
+	// there after a torrent is removed is kept on purpose.
+	for _, r := range auto.cfg.Sort {
+		skipDirs[cleanDir(r.Folder)] = true
+	}
 	auto.mu.Unlock()
+	if v, _ := sess["download-dir"].(string); v != "" {
+		delete(skipDirs, cleanDir(v)) // Transmission's own download folder is always looked at
+	}
 	out := []Orphan{}
 	found := map[string]bool{}
 	for dir := range dirs {

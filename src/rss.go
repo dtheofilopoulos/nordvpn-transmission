@@ -65,8 +65,9 @@ type rssEngine struct {
 	loaded bool
 	kick   chan struct{}
 
-	seenSaved time.Time // when the seen list was last written
-	seenDirty bool      // new items seen since, waiting for the hourly save
+	seenSaved time.Time      // when the seen list was last written
+	seenDirty bool           // new items seen since, waiting for the hourly save
+	tries     map[string]int // items Transmission refused, and how often
 }
 
 var rss = &rssEngine{kick: make(chan struct{}, 1)}
@@ -531,19 +532,38 @@ func (e *rssEngine) check(d *daemon, force bool) {
 			}
 		}
 		e.mu.Unlock()
+		var added []Item
 		for i, it := range todo {
 			name, err := d.addTorrent(it.Link, f.DownloadDir)
 			e.mu.Lock()
 			if err != nil {
 				st.Error = err.Error()
-				// This one and the ones after it: tried again next time.
-				for _, rest := range todo[i:] {
-					delete(e.seen, f.ID+"|"+rest.GUID)
+				if rpc := d.rpcURL(); rpc == "" || !transmissionUp(rpc) || strings.Contains(err.Error(), "login") {
+					// Transmission can't take anything now: this one and the
+					// ones after it are tried again next time.
+					for _, rest := range todo[i:] {
+						delete(e.seen, f.ID+"|"+rest.GUID)
+					}
+					e.mu.Unlock()
+					break
 				}
-				todo = todo[:i]
+				// This item only (a dead link, a broken file): tried again a
+				// few times, without holding up the others.
+				key := f.ID + "|" + it.GUID
+				if e.tries == nil {
+					e.tries = map[string]int{}
+				}
+				if e.tries[key]++; e.tries[key] < 5 {
+					delete(e.seen, key)
+				} else {
+					delete(e.tries, key)
+					log.Printf("RSS %s: gave up on %s: %v", f.Name, it.Title, err)
+				}
 				e.mu.Unlock()
-				break
+				continue
 			}
+			delete(e.tries, f.ID+"|"+it.GUID)
+			added = append(added, it)
 			st.Added++
 			st.LastAdded, st.LastAt = firstOf(name, it.Title), time.Now()
 			e.mu.Unlock()
@@ -554,6 +574,7 @@ func (e *rssEngine) check(d *daemon, force bool) {
 		// Something added: saved now. Only new items seen (most feeds, most
 		// checks): saved with the next hourly save, so a feed that changes
 		// all the time doesn't keep the disks awake.
+		todo = added
 		e.mu.Lock()
 		if len(todo) > 0 || (changed && time.Since(e.seenSaved) >= time.Hour) {
 			e.saveSeen()

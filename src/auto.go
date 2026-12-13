@@ -486,7 +486,27 @@ func (e *autoEngine) sortRound(d *daemon, cfg AutoConfig, list []trTorrent) {
 				break // already there
 			}
 			_, err := d.rpcCall("torrent-set-location", map[string]any{"ids": []int{t.ID}, "location": r.Folder, "move": true}, transmissionLogin())
+			if err != nil && isTimeout(err) {
+				// A move to another volume copies the files and can outlast
+				// the request; Transmission carries on with it.
+				err = nil
+			}
+			var sharers []trTorrent
+			if err == nil {
+				// Torrents using the same files (cross-seeds) follow them:
+				// the files moved, so they are pointed at the new place.
+				for _, o := range list {
+					if o.ID != t.ID && o.Name == t.Name && cleanDir(o.DownloadDir) == cleanDir(t.DownloadDir) {
+						if _, err := d.rpcCall("torrent-set-location", map[string]any{"ids": []int{o.ID}, "location": r.Folder, "move": false}, transmissionLogin()); err == nil {
+							sharers = append(sharers, o)
+						}
+					}
+				}
+			}
 			e.mu.Lock()
+			for _, o := range sharers {
+				e.moved[o.Hash] = time.Now().Unix()
+			}
 			if err != nil {
 				e.event("error", fmt.Sprintf("couldn't move %s: %v", t.Name, err))
 			} else {
@@ -546,13 +566,16 @@ func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, pre
 				}
 				why += ", no longer in the library"
 			}
+			key := cleanDir(t.DownloadDir) + "/" + t.Name
 			withData := r.DeleteData
-			if withData && shared[cleanDir(t.DownloadDir)+"/"+t.Name] > 1 {
+			if withData && shared[key] > 1 {
 				withData = false
 				why += ", files kept: another torrent uses them"
 			}
 			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": withData})
-			if !preview {
+			if preview {
+				shared[key]-- // the last of them takes the files
+			} else {
 				e.keepRemoved(d, t.ID, why, withData)
 				_, err := d.rpcCall("torrent-remove", map[string]any{"ids": []int{t.ID}, "delete-local-data": withData}, transmissionLogin())
 				e.mu.Lock()
@@ -560,6 +583,7 @@ func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, pre
 					e.forgetRemoved(t.Hash)
 					e.event("error", fmt.Sprintf("couldn't remove %s: %v", t.Name, err))
 				} else {
+					shared[key]--
 					what := "removed"
 					if withData {
 						what = "removed with its files"

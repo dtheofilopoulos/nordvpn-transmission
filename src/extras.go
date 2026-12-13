@@ -203,7 +203,8 @@ func (e *autoEngine) deadRound(d *daemon, deleteData, preview bool, lists ...*ro
 	for _, x := range dead {
 		t, why := x.t, x.why
 		wait := int64(deadWait/time.Second) - (now - since[t.Hash])
-		withData := deleteData && shared[cleanDir(t.DownloadDir)+"/"+t.Name] == 1
+		key := cleanDir(t.DownloadDir) + "/" + t.Name
+		withData := deleteData && shared[key] == 1
 		row := map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": withData, "held": held}
 		if wait > 0 {
 			row["wait_hours"] = int((wait + 3599) / 3600)
@@ -220,6 +221,7 @@ func (e *autoEngine) deadRound(d *daemon, deleteData, preview bool, lists ...*ro
 			e.event("error", fmt.Sprintf("couldn't remove %s: %v", t.Name, err))
 		} else {
 			removed++
+			shared[key]-- // the last of them takes the files
 			delete(e.deadSince, t.Hash)
 			if len(lists) > 0 && lists[0] != nil { // the round's other jobs no longer see it
 				lists[0].list = slices.DeleteFunc(lists[0].list, func(x trFull) bool { return x.Hash == t.Hash })
@@ -252,17 +254,35 @@ func (e *autoEngine) stallRound(d *daemon, hours int, lists ...*roundList) {
 		return
 	}
 	now := time.Now()
+	// No connection (the VPN down, the kill switch holding): nothing can
+	// download, and that says nothing about the torrents. The hours start
+	// again once it's back.
+	var offline bool
+	if d != nil {
+		d.mu.Lock()
+		offline = d.snap.Enabled && !d.snap.Secure
+		d.mu.Unlock()
+	}
 	seen := map[string]bool{}
 	var stuck []trFull
 	e.mu.Lock()
 	if e.stall == nil {
 		e.stall = map[string]*stallMark{}
 	}
+	if offline {
+		for _, m := range e.stall {
+			m.Since = now
+		}
+		e.mu.Unlock()
+		return
+	}
+	downloading := 0
 	for _, t := range list {
 		if t.Status != 4 || t.PercentDone >= 1 { // only downloading ones
 			continue
 		}
 		seen[t.Hash] = true
+		downloading++
 		m := e.stall[t.Hash]
 		if m == nil || t.DownloadedEver != m.Bytes {
 			e.stall[t.Hash] = &stallMark{Bytes: t.DownloadedEver, Since: now}
@@ -277,6 +297,18 @@ func (e *autoEngine) stallRound(d *daemon, hours int, lists ...*roundList) {
 		if !seen[h] {
 			delete(e.stall, h)
 		}
+	}
+	// Most downloads stuck at once: the connection or the trackers, not the
+	// releases. Nothing is replaced; they are looked at again later.
+	if len(stuck) > 3 && len(stuck)*2 > downloading {
+		for _, t := range stuck {
+			if m := e.stall[t.Hash]; m != nil {
+				m.Done, m.Since = false, now
+			}
+		}
+		e.event("stalled", fmt.Sprintf("%d downloads made no progress at once: that is usually the connection, so none was replaced", len(stuck)))
+		e.mu.Unlock()
+		return
 	}
 	e.mu.Unlock()
 	for _, t := range stuck {

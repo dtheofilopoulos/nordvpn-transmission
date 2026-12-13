@@ -1500,7 +1500,14 @@ func (d *daemon) wanted() (Config, bool, error) {
 	if d.goneSince.IsZero() {
 		d.goneSince = time.Now()
 	}
-	if !d.lastSeen.IsZero() && time.Since(d.goneSince) < upgradeGrace {
+	grace := upgradeGrace
+	if d.lastOn {
+		// The VPN was on: a stuck upgrade or a repair mustn't put
+		// Transmission back on the normal connection by itself. (Removing
+		// the package switches it off first.)
+		grace = 30 * time.Minute
+	}
+	if !d.lastSeen.IsZero() && time.Since(d.goneSince) < grace {
 		return d.lastCfg, d.lastOn, nil
 	}
 	if cfgErr != nil && !os.IsNotExist(cfgErr) {
@@ -1797,6 +1804,7 @@ func runDaemon() error {
 	openLog()
 	log.Printf("nordvpnd %s started", version)
 	d := &daemon{wake: make(chan struct{}, 1)}
+	d.ur.uid = -1 // nothing applied yet
 	port := apiPort(mustConfig())
 	writePortFile(port)
 	writeCGIKey()

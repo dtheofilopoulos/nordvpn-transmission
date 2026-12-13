@@ -85,3 +85,15 @@ func TestTopNames(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Both sharers removed in one round: the last one takes the files.
+func TestCleanupLastSharerTakesFiles(t *testing.T) {
+	list := []trTorrent{
+		{ID: 1, Name: "Film", DownloadDir: "/volume1/dl", PercentDone: 1, SecondsSeeding: 40 * 86400, Status: 6},
+		{ID: 2, Name: "Film", DownloadDir: "/volume1/dl", PercentDone: 1, SecondsSeeding: 40 * 86400, Status: 6},
+	}
+	got := (&autoEngine{}).cleanRound(nil, AutoConfig{Cleanup: []CleanRule{{Days: 30, DeleteData: true}}}, list, true)
+	if len(got) != 2 || got[0]["delete_data"] != false || got[1]["delete_data"] != true {
+		t.Fatal(got)
+	}
+}
