@@ -308,15 +308,18 @@ func (e *autoEngine) stallRound(d *daemon, hours int, lists ...*roundList) {
 		}
 	}
 	if fresh > 3 && len(stuck)*2 > downloading {
+		// Held once; those held before and still stuck are replaced now.
+		var again []trFull
 		for _, t := range stuck {
-			if m := e.stall[t.Hash]; m != nil {
+			if m := e.stall[t.Hash]; m != nil && !m.Held {
 				m.Done, m.Since, m.Held = false, now, true
+			} else {
+				again = append(again, t)
 			}
 		}
-		e.event("stalled", fmt.Sprintf("%d downloads made no progress at once: that is usually the connection, so none was replaced yet", len(stuck)))
+		e.event("stalled", fmt.Sprintf("%d downloads made no progress at once: that is usually the connection, so they get more time", fresh))
 		e.saveState()
-		e.mu.Unlock()
-		return
+		stuck = again
 	}
 	e.mu.Unlock()
 	for _, t := range stuck {

@@ -124,11 +124,12 @@ func (d *daemon) scanOrphans() ([]Orphan, error) {
 	// there after a torrent is removed is kept on purpose.
 	own, _ := sess["download-dir"].(string)
 	for _, r := range auto.cfg.Sort {
-		if cleanDir(r.Folder) != cleanDir(own) { // Transmission's own download folder is always looked at
-			skipDirs[cleanDir(r.Folder)] = true
-		}
+		skipDirs[cleanDir(r.Folder)] = true
 	}
 	auto.mu.Unlock()
+	if own != "" {
+		delete(skipDirs, cleanDir(own)) // Transmission's own download folder is always looked at
+	}
 	out := []Orphan{}
 	found := map[string]bool{}
 	for dir := range dirs {
