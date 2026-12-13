@@ -246,6 +246,7 @@ type stallMark struct {
 	Bytes int64
 	Since time.Time
 	Done  bool // already dealt with
+	Held  bool // held once with many others: replaced if still stuck next time
 }
 
 func (e *autoEngine) stallRound(d *daemon, hours int, lists ...*roundList) {
@@ -300,13 +301,20 @@ func (e *autoEngine) stallRound(d *daemon, hours int, lists ...*roundList) {
 	}
 	// Most downloads stuck at once: the connection or the trackers, not the
 	// releases. Nothing is replaced; they are looked at again later.
-	if len(stuck) > 3 && len(stuck)*2 > downloading {
+	fresh := 0
+	for _, t := range stuck {
+		if m := e.stall[t.Hash]; m != nil && !m.Held {
+			fresh++
+		}
+	}
+	if fresh > 3 && len(stuck)*2 > downloading {
 		for _, t := range stuck {
 			if m := e.stall[t.Hash]; m != nil {
-				m.Done, m.Since = false, now
+				m.Done, m.Since, m.Held = false, now, true
 			}
 		}
-		e.event("stalled", fmt.Sprintf("%d downloads made no progress at once: that is usually the connection, so none was replaced", len(stuck)))
+		e.event("stalled", fmt.Sprintf("%d downloads made no progress at once: that is usually the connection, so none was replaced yet", len(stuck)))
+		e.saveState()
 		e.mu.Unlock()
 		return
 	}

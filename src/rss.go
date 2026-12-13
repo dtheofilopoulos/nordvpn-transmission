@@ -531,14 +531,26 @@ func (e *rssEngine) check(d *daemon, force bool) {
 				todo = append(todo, it)
 			}
 		}
+		if len(e.tries) > 0 { // items that left the feed
+			cur := map[string]bool{}
+			for _, it := range items {
+				cur[f.ID+"|"+it.GUID] = true
+			}
+			for k := range e.tries {
+				if strings.HasPrefix(k, f.ID+"|") && !cur[k] {
+					delete(e.tries, k)
+				}
+			}
+		}
 		e.mu.Unlock()
 		var added []Item
 		for i, it := range todo {
 			name, err := d.addTorrent(it.Link, f.DownloadDir)
+			whole := err != nil && transmissionRefusing(d, err)
 			e.mu.Lock()
 			if err != nil {
 				st.Error = err.Error()
-				if rpc := d.rpcURL(); rpc == "" || !transmissionUp(rpc) || strings.Contains(err.Error(), "login") {
+				if whole {
 					// Transmission can't take anything now: this one and the
 					// ones after it are tried again next time.
 					for _, rest := range todo[i:] {
@@ -583,6 +595,18 @@ func (e *rssEngine) check(d *daemon, force bool) {
 		}
 		e.mu.Unlock()
 	}
+}
+
+// transmissionRefusing: the error is Transmission's as a whole (not running,
+// the login refused or locked out, an address it won't take), not this one
+// link's.
+func transmissionRefusing(d *daemon, err error) bool {
+	e := err.Error()
+	if strings.Contains(e, "reported an error (") || strings.Contains(e, "new session") || strings.Contains(e, "login") || strings.Contains(e, "isn't running") {
+		return true
+	}
+	rpc := d.rpcURL()
+	return rpc == "" || !transmissionUp(rpc)
 }
 
 func (d *daemon) runRSS() {

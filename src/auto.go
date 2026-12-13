@@ -435,7 +435,7 @@ func (e *autoEngine) round(d *daemon) {
 			e.errText = ""
 			e.mu.Unlock()
 			if sortDue {
-				e.sortRound(d, cfg, list)
+				e.sortRound(d, cfg, list, full)
 			}
 			if cleanDue {
 				e.lastClean = now
@@ -466,8 +466,25 @@ func (e *autoEngine) round(d *daemon) {
 	e.usageRound(d)
 }
 
-func (e *autoEngine) sortRound(d *daemon, cfg AutoConfig, list []trTorrent) {
+func (e *autoEngine) sortRound(d *daemon, cfg AutoConfig, list []trTorrent, full bool) {
 	moved := 0
+	// Torrents sharing files with a moved one: looked for in the whole list
+	// (a round may only have the recently active ones; an idle cross-seed
+	// isn't among them).
+	var all []trTorrent
+	everyone := func() []trTorrent {
+		if full {
+			return list
+		}
+		if all == nil {
+			if l, err := d.torrents(); err == nil {
+				all = l
+			} else {
+				all = list
+			}
+		}
+		return all
+	}
 	for _, t := range list {
 		if !t.finished() {
 			continue
@@ -495,7 +512,7 @@ func (e *autoEngine) sortRound(d *daemon, cfg AutoConfig, list []trTorrent) {
 			if err == nil {
 				// Torrents using the same files (cross-seeds) follow them:
 				// the files moved, so they are pointed at the new place.
-				for _, o := range list {
+				for _, o := range everyone() {
 					if o.ID != t.ID && o.Name == t.Name && cleanDir(o.DownloadDir) == cleanDir(t.DownloadDir) {
 						if _, err := d.rpcCall("torrent-set-location", map[string]any{"ids": []int{o.ID}, "location": r.Folder, "move": false}, transmissionLogin()); err == nil {
 							sharers = append(sharers, o)

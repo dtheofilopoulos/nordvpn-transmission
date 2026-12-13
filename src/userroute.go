@@ -202,7 +202,7 @@ func (u *userRoute) apply(uid int, full bool) {
 	}
 	if uid == 0 {
 		// Marking root's traffic would send the whole NAS through the VPN.
-		if u.uid >= 0 {
+		if u.uid >= 0 || !u.checked {
 			removeUserRules()
 		}
 		u.uid, u.why, u.checked = -1, "Transmission runs as root", true
