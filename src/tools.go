@@ -94,7 +94,7 @@ var orphanScan struct {
 // scanOrphans lists what sits in Transmission's download folders without
 // belonging to any torrent.
 func (d *daemon) scanOrphans() ([]Orphan, error) {
-	list, err := d.torrentsFull(nil, "id", "name", "downloadDir", "status")
+	list, err := d.torrentsFull(nil, "id", "name", "downloadDir", "status", "files")
 	if err != nil {
 		return nil, err
 	}
@@ -104,8 +104,10 @@ func (d *daemon) scanOrphans() ([]Orphan, error) {
 	for _, t := range list {
 		dir := cleanDir(t.DownloadDir)
 		dirs[dir] = true
-		owned[dir+"/"+t.Name] = true
-		owned[dir+"/"+t.Name+".part"] = true
+		for _, n := range topNames(t) {
+			owned[dir+"/"+n] = true
+			owned[dir+"/"+n+".part"] = true
+		}
 	}
 	skipDirs := map[string]bool{}
 	if v, _ := sess["download-dir"].(string); v != "" {
@@ -148,6 +150,25 @@ func (d *daemon) scanOrphans() ([]Orphan, error) {
 	return out, nil
 }
 
+// topNames: what a torrent keeps in its download folder. Its name, and the
+// first part of each of its files' paths: Transmission makes names safe on
+// disk ("Show: S1" is saved as "Show_ S1"), so the name alone can miss it.
+func topNames(t trFull) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(n string) {
+		if n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	add(t.Name)
+	for _, f := range t.Files {
+		add(strings.SplitN(filepath.ToSlash(f.Name), "/", 2)[0])
+	}
+	return out
+}
+
 func dirSize(p string) int64 {
 	var n int64
 	count := 0
@@ -180,14 +201,17 @@ func (d *daemon) deleteOrphans(paths []string) (int, []string, error) {
 		return 0, nil, errors.New("That list is more than 15 minutes old. Scan again, then delete.")
 	}
 	// Anything a torrent has started using since the scan stays.
-	list, err := d.torrentsFull(nil, "id", "name", "downloadDir")
+	list, err := d.torrentsFull(nil, "id", "name", "downloadDir", "files")
 	if err != nil {
 		return 0, nil, err
 	}
 	inUse := map[string]bool{}
 	for _, t := range list {
 		dir := cleanDir(t.DownloadDir)
-		inUse[dir], inUse[dir+"/"+t.Name], inUse[dir+"/"+t.Name+".part"] = true, true, true
+		inUse[dir] = true
+		for _, n := range topNames(t) {
+			inUse[dir+"/"+n], inUse[dir+"/"+n+".part"] = true, true
+		}
 	}
 	for _, p := range paths {
 		if !found[p] {

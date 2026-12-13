@@ -531,12 +531,16 @@ func (e *rssEngine) check(d *daemon, force bool) {
 			}
 		}
 		e.mu.Unlock()
-		for _, it := range todo {
+		for i, it := range todo {
 			name, err := d.addTorrent(it.Link, f.DownloadDir)
 			e.mu.Lock()
 			if err != nil {
 				st.Error = err.Error()
-				delete(e.seen, f.ID+"|"+it.GUID) // try again next time
+				// This one and the ones after it: tried again next time.
+				for _, rest := range todo[i:] {
+					delete(e.seen, f.ID+"|"+rest.GUID)
+				}
+				todo = todo[:i]
 				e.mu.Unlock()
 				break
 			}

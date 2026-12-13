@@ -51,3 +51,37 @@ func TestSummaryHuman(t *testing.T) {
 		t.Error(human(90), human(3*3600+120), human(3*86400), speed(2*1048576))
 	}
 }
+
+// A cross-seed shares its files with the original: removing one of them
+// with its files would take them from the other.
+func TestCleanupKeepsSharedFiles(t *testing.T) {
+	list := []trTorrent{
+		{ID: 1, Name: "Film", DownloadDir: "/volume1/dl", PercentDone: 1, SecondsSeeding: 40 * 86400, Status: 6},
+		{ID: 2, Name: "Film", DownloadDir: "/volume1/dl/", PercentDone: 1, SecondsSeeding: 2 * 86400, Status: 6, Labels: []string{"cross-seed"}},
+		{ID: 3, Name: "Other", DownloadDir: "/volume1/dl", PercentDone: 1, SecondsSeeding: 40 * 86400, Status: 6},
+	}
+	got := (&autoEngine{}).cleanRound(nil, AutoConfig{Cleanup: []CleanRule{{Days: 30, DeleteData: true}}}, list, true)
+	for _, g := range got {
+		switch g["id"].(int) {
+		case 1:
+			if g["delete_data"] != false {
+				t.Error("shared files would be deleted")
+			}
+		case 3:
+			if g["delete_data"] != true {
+				t.Error("files of an unshared torrent kept")
+			}
+		}
+	}
+	if len(got) != 2 {
+		t.Fatal(got)
+	}
+}
+
+func TestTopNames(t *testing.T) {
+	tr := trFull{trTorrent: trTorrent{Name: "Show: S1"}, Files: []trFile{{Name: "Show_ S1/ep_1.mkv"}, {Name: "Show_ S1/ep_2.mkv"}}}
+	got := topNames(tr)
+	if len(got) != 2 || got[0] != "Show: S1" || got[1] != "Show_ S1" {
+		t.Fatal(got)
+	}
+}

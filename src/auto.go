@@ -515,6 +515,12 @@ func (e *autoEngine) sortRound(d *daemon, cfg AutoConfig, list []trTorrent) {
 func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, preview bool) []map[string]any {
 	var out []map[string]any
 	removed := 0
+	// Files another torrent also uses (a cross-seed) stay: removing one of
+	// them with its files would take them from the other too.
+	shared := map[string]int{}
+	for _, t := range list {
+		shared[cleanDir(t.DownloadDir)+"/"+t.Name]++
+	}
 	for _, t := range list {
 		if !t.finished() {
 			continue
@@ -540,17 +546,22 @@ func (e *autoEngine) cleanRound(d *daemon, cfg AutoConfig, list []trTorrent, pre
 				}
 				why += ", no longer in the library"
 			}
-			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": r.DeleteData})
+			withData := r.DeleteData
+			if withData && shared[cleanDir(t.DownloadDir)+"/"+t.Name] > 1 {
+				withData = false
+				why += ", files kept: another torrent uses them"
+			}
+			out = append(out, map[string]any{"id": t.ID, "name": t.Name, "why": why, "delete_data": withData})
 			if !preview {
-				e.keepRemoved(d, t.ID, why, r.DeleteData)
-				_, err := d.rpcCall("torrent-remove", map[string]any{"ids": []int{t.ID}, "delete-local-data": r.DeleteData}, transmissionLogin())
+				e.keepRemoved(d, t.ID, why, withData)
+				_, err := d.rpcCall("torrent-remove", map[string]any{"ids": []int{t.ID}, "delete-local-data": withData}, transmissionLogin())
 				e.mu.Lock()
 				if err != nil {
 					e.forgetRemoved(t.Hash)
 					e.event("error", fmt.Sprintf("couldn't remove %s: %v", t.Name, err))
 				} else {
 					what := "removed"
-					if r.DeleteData {
+					if withData {
 						what = "removed with its files"
 					}
 					e.event("cleanup", fmt.Sprintf("%s %s (%s)", t.Name, what, why))
