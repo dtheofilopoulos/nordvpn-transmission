@@ -8,6 +8,7 @@ package main
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
@@ -160,10 +161,10 @@ func (u *webuiUpdater) install(dir string) (string, error) {
 	// A customised default.json, and the VPN status file.
 	// (Transmission's user owns that folder: only plain JSON files are taken,
 	// never what a link points at.)
-	if b := readPlainFile(filepath.Join(dir, "default.json"), 1<<20); b != nil && json.Valid(b) && strings.Join(strings.Fields(string(b)), "") != "{}" {
+	if b := readPlainFile(filepath.Join(dir, "default.json"), 1<<20); b != nil && json.Valid(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))) && strings.Join(strings.Fields(string(b)), "") != "{}" {
 		_ = os.WriteFile(filepath.Join(newDir, "default.json"), b, 0644)
 	}
-	if b := readPlainFile(filepath.Join(dir, "vpn.json"), 1<<20); b != nil && json.Valid(b) {
+	if b := readPlainFile(filepath.Join(dir, "vpn.json"), 1<<20); b != nil && json.Valid(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))) {
 		_ = os.WriteFile(filepath.Join(newDir, "vpn.json"), b, 0644)
 	}
 	// Same owner as the current folder.

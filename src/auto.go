@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -927,10 +928,41 @@ func (e *autoEngine) setConfig(c AutoConfig, k autoKeys) error {
 }
 
 // sameHost: do two addresses point at the same machine (host and port)?
+// localhost, 127.0.0.1 and the NAS's own addresses all count as this NAS.
 func sameHost(a, b string) bool {
 	ua, err1 := url.Parse(strings.TrimSpace(a))
 	ub, err2 := url.Parse(strings.TrimSpace(b))
-	return err1 == nil && err2 == nil && ua.Host != "" && strings.EqualFold(ua.Host, ub.Host)
+	if err1 != nil || err2 != nil || ua.Host == "" || ub.Host == "" {
+		return false
+	}
+	if strings.EqualFold(ua.Host, ub.Host) {
+		return true
+	}
+	return ua.Port() == ub.Port() && isThisNAS(ua.Hostname()) && isThisNAS(ub.Hostname())
+}
+
+// isThisNAS: is the name localhost, or an address of this machine?
+func isThisNAS(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *autoEngine) saveSecrets() error {
