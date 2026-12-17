@@ -126,7 +126,8 @@ func (e *autoEngine) arrTest(app, base, key string) (arrOptions, error) {
 	}
 	c := arrConn{app: app, base: strings.TrimRight(strings.TrimSpace(base), "/"), key: strings.TrimSpace(key)}
 	if c.key == "" {
-		if saved, err := e.arrConn(app); err == nil || saved.key != "" {
+		// The saved key, only to the machine it was saved for.
+		if saved, err := e.arrConn(app); (err == nil || saved.key != "") && sameHost(saved.base, c.base) {
 			c.key = saved.key
 		}
 	}

@@ -792,7 +792,7 @@ func (d *daemon) routes() http.Handler {
 						m["smtp_user"] = mc.User
 					}
 					if mc.From != "" {
-						m["smtp_from"] = mc.From
+						m["smtp_from"], _ = checkMailAddress(mc.From) // "Name <a@b>": the address
 					}
 				}
 			}

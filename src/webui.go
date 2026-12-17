@@ -9,6 +9,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -157,10 +158,12 @@ func (u *webuiUpdater) install(dir string) (string, error) {
 		}
 	}
 	// A customised default.json, and the VPN status file.
-	if b, err := os.ReadFile(filepath.Join(dir, "default.json")); err == nil && strings.Join(strings.Fields(string(b)), "") != "{}" {
+	// (Transmission's user owns that folder: only plain JSON files are taken,
+	// never what a link points at.)
+	if b := readPlainFile(filepath.Join(dir, "default.json"), 1<<20); b != nil && json.Valid(b) && strings.Join(strings.Fields(string(b)), "") != "{}" {
 		_ = os.WriteFile(filepath.Join(newDir, "default.json"), b, 0644)
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "vpn.json")); err == nil {
+	if b := readPlainFile(filepath.Join(dir, "vpn.json"), 1<<20); b != nil && json.Valid(b) {
 		_ = os.WriteFile(filepath.Join(newDir, "vpn.json"), b, 0644)
 	}
 	// Same owner as the current folder.
@@ -269,14 +272,32 @@ func copyTree(src, dst string) error {
 		case fi.IsDir():
 			return os.MkdirAll(t, fi.Mode().Perm()|0700)
 		case fi.Mode().IsRegular():
-			b, err := os.ReadFile(p)
-			if err != nil {
-				return err
+			b := readPlainFile(p, 64<<20)
+			if b == nil {
+				return nil // replaced by a link meanwhile, or too big: not copied
 			}
 			return os.WriteFile(t, b, fi.Mode().Perm())
 		}
 		return nil
 	})
+}
+
+// readPlainFile: a regular file's content (never through a link), at most
+// max bytes, or nil.
+func readPlainFile(p string, max int64) []byte {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil || int64(len(b)) > max {
+		return nil
+	}
+	return b
 }
 
 func ownerOf(p string) (int, int) {

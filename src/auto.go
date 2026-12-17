@@ -900,15 +900,22 @@ func (e *autoEngine) setConfig(c AutoConfig, k autoKeys) error {
 	if err := writeFileAtomic(autoPath(), append(b, '\n'), 0600, uid, gid); err != nil {
 		return err
 	}
+	old := e.cfg
 	e.cfg = c
 	dnsFilter.Store(c.DNSFilter)
 	changed := false
 	for _, kv := range []struct {
-		in  *string
-		dst *string
-	}{{k.Jelly, &e.sec.JellyKey}, {k.Search, &e.sec.SearchKey}, {k.Radarr, &e.sec.RadarrKey}, {k.Sonarr, &e.sec.SonarrKey}} {
-		if kv.in != nil {
+		in       *string
+		dst      *string
+		was, now string
+	}{{k.Jelly, &e.sec.JellyKey, old.JellyURL, c.JellyURL}, {k.Search, &e.sec.SearchKey, old.SearchURL, c.SearchURL},
+		{k.Radarr, &e.sec.RadarrKey, old.RadarrURL, c.RadarrURL}, {k.Sonarr, &e.sec.SonarrKey, old.SonarrURL, c.SonarrURL}} {
+		switch {
+		case kv.in != nil:
 			*kv.dst, changed = strings.TrimSpace(*kv.in), true
+		case *kv.dst != "" && kv.now != "" && !sameHost(kv.was, kv.now):
+			// The address moved to another machine: the key isn't sent there.
+			*kv.dst, changed = "", true
 		}
 	}
 	if changed {
@@ -917,6 +924,13 @@ func (e *autoEngine) setConfig(c AutoConfig, k autoKeys) error {
 		}
 	}
 	return nil
+}
+
+// sameHost: do two addresses point at the same machine (host and port)?
+func sameHost(a, b string) bool {
+	ua, err1 := url.Parse(strings.TrimSpace(a))
+	ub, err2 := url.Parse(strings.TrimSpace(b))
+	return err1 == nil && err2 == nil && ua.Host != "" && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func (e *autoEngine) saveSecrets() error {
@@ -963,7 +977,9 @@ func (e *autoEngine) testJellyfin(u, key string) (string, error) {
 	t := &autoEngine{cfg: AutoConfig{JellyURL: strings.TrimRight(strings.TrimSpace(u), "/")}, sec: autoSecrets{JellyKey: strings.TrimSpace(key)}}
 	if key == "" {
 		e.mu.Lock()
-		t.sec.JellyKey = e.sec.JellyKey
+		if sameHost(e.cfg.JellyURL, u) { // the saved key, only to the saved machine
+			t.sec.JellyKey = e.sec.JellyKey
+		}
 		e.mu.Unlock()
 	}
 	b, err := t.jellyfin("GET", "/System/Info")

@@ -186,6 +186,23 @@ func (d *daemon) restoreBackup(dir, name string) ([]string, error) {
 		where[it.name] = it
 	}
 	var restored []string
+	// Whatever got written is taken into use, even if the backup breaks off
+	// part-way: otherwise the running helper would write its old settings
+	// back over the restored ones.
+	defer func() {
+		if len(restored) == 0 {
+			return
+		}
+		auto.mu.Lock()
+		auto.loaded = false
+		auto.load()
+		auto.mu.Unlock()
+		rss.mu.Lock()
+		rss.loaded = false
+		rss.mu.Unlock()
+		d.reconnect.Store(true)
+		d.kick()
+	}()
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -228,16 +245,6 @@ func (d *daemon) restoreBackup(dir, name string) ([]string, error) {
 		}
 		restored = append(restored, it.name)
 	}
-	// Reload what was restored.
-	auto.mu.Lock()
-	auto.loaded = false
-	auto.load()
-	auto.mu.Unlock()
-	rss.mu.Lock()
-	rss.loaded = false
-	rss.mu.Unlock()
-	d.reconnect.Store(true)
-	d.kick()
 	return restored, nil
 }
 

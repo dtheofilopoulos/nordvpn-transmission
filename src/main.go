@@ -995,7 +995,38 @@ func procStart(pid int) string {
 	return ""
 }
 
+// findTransmission picks Transmission among the running processes. Any
+// user can start a program named transmission-daemon, so the real one goes
+// first: the Transmission package (its files only root can change), then a
+// container, a system service, and only then anything else.
 func findTransmission(cfg Config) (*Transmission, error) {
+	var best *Transmission
+	rank := func(t *Transmission) int {
+		switch {
+		case t.Kind == "package" && strings.Contains(strings.ToLower(t.Name), "transmission"):
+			return 4
+		case t.Kind == "docker":
+			return 3
+		case t.Kind == "systemd":
+			return 2
+		case t.Kind == "package":
+			return 1
+		}
+		return 0
+	}
+	for _, t := range transmissionCandidates(cfg) {
+		if best == nil || rank(t) > rank(best) {
+			best = t
+		}
+	}
+	if best == nil {
+		return nil, errors.New("Transmission isn't running")
+	}
+	return best, nil
+}
+
+func transmissionCandidates(cfg Config) []*Transmission {
+	var out []*Transmission
 	entries, _ := os.ReadDir("/proc")
 	selfNet, _ := os.Readlink("/proc/self/ns/net")
 	for _, e := range entries {
@@ -1051,9 +1082,9 @@ func findTransmission(cfg Config) (*Transmission, error) {
 			t.Settings = cfg.SettingsPath
 			t.HostDir = filepath.Dir(cfg.SettingsPath)
 		}
-		return t, nil
+		out = append(out, t)
 	}
-	return nil, errors.New("Transmission isn't running")
+	return out
 }
 
 // rpcPort is Transmission's web interface port, from its settings.
