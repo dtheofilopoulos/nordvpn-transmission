@@ -318,6 +318,9 @@ func isTransmissionic(dir string) (bool, error) {
 }
 
 // keep checks the web folder and puts Transmissionic back when needed.
+// keepWatch: the wait for a reinstall to finish (tests wait for it too).
+var keepWatch sync.WaitGroup
+
 func (u *webuiUpdater) keep(dir string) {
 	if dir == "" {
 		return
@@ -356,7 +359,9 @@ func (u *webuiUpdater) keep(dir string) {
 		log.Printf("couldn't start installing Transmissionic: %v", err)
 		return
 	}
+	keepWatch.Add(1)
 	go func() {
+		defer keepWatch.Done()
 		for i := 0; i < 600; i++ {
 			time.Sleep(time.Second)
 			if s := u.state(""); !s.Running {

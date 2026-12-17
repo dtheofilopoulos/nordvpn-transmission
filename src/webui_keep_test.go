@@ -11,6 +11,7 @@ import (
 )
 
 func TestWebUIKeep(t *testing.T) {
+	t.Cleanup(keepWatch.Wait) // its notification wait ends before other tests change the folders
 	pkg := tgz(t, map[string]string{"index.html": "<title>Transmissionic</title>", "version.txt": "v2.2.0\n"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
